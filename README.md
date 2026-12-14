@@ -1,0 +1,178 @@
+# GBScanner
+
+**GBScanner** là ứng dụng terminal (TUI + CLI) quét IP, kiểm tra trạng thái card mạng và quét cổng USB/thiết bị kết nối USB, thiết kế **100% zero-dependency** (chỉ dùng thư viện chuẩn Python 3.8+) để chạy **portable trên mọi nền tảng** (Windows, macOS, Linux, WSL, Termux).
+
+## Tính năng chính
+
+### 1. Chọn dải IP linh hoạt
+- **Tự động nhận diện card mạng & subnet nội bộ** (Linux `ip`/`/proc/net/route`, macOS `ifconfig`/`netstat`, Windows `ipconfig`) kèm Default Gateway & MAC.
+- Hỗ trợ mọi định dạng target:
+  - CIDR: `192.168.1.0/24`, `10.0.0.0/22`
+  - Dải IP đầy đủ hoặc viết gọn: `192.168.1.1-192.168.1.50`, `192.168.1.10-50`
+  - IP đơn / Hostname / Nhiều target cách nhau bởi dấu phẩy: `192.168.1.1, 192.168.1.10-30`
+
+### 2. Thu thập thông tin node tối đa
+- **Host Discovery đa tầng**: ICMP Ping (RTT + TTL + ước lượng hop), TCP Wakeup Probe (bắt được host chặn ping), đọc bảng ARP/Neighbor (`ip neigh`, `/proc/net/arp`, `arp -a`), và SSDP Multicast (`239.255.255.250:1900`).
+- **Layer 2 & Phần cứng**: Địa chỉ MAC, phát hiện MAC ngẫu nhiên/private (`Locally Administered`), tra cứu hãng sản xuất (**built-in offline OUI database**).
+- **Nhận diện tên & giao thức nội bộ**:
+  - Reverse DNS (`PTR`)
+  - NetBIOS Name Service (`NBNS` UDP/137): tên máy Windows/Samba & Workgroup/Domain
+  - mDNS / Bonjour (`UDP/5353`): tên `.local` & dịch vụ quảng bá (`_ssh`, `_http`, `_ipp`, `_airplay`, ...)
+  - SSDP / UPnP XML: tên thân thiện (`friendlyName`), hãng, model, serial number
+  - SNMP v2c (`public`, tùy chọn `--snmp` hoặc phím `m`): `sysName` & `sysDescr`
+- **Quét cổng TCP & Phân tích Banner chuyên sâu**:
+  - 3 profile: `fast` (~26 cổng trọng yếu), `standard` (~100+ cổng), `deep` (~1150 cổng) hoặc custom port range (`22,80,443,8000-8100`).
+  - **HTTP / HTTPS**: Status code, `Server`, `X-Powered-By`, Redirect, `<title>` trang web, và **chi tiết chứng chỉ TLS/SSL** (Subject CN, Issuer, SANs, ngày hết hạn, cảnh báo self-signed/expired).
+  - **Protocol probes**: SSH, FTP, SMTP, RTSP (camera), Modbus TCP (PLC/Meter), MQTT (kiểm tra anonymous broker), Redis (kiểm tra `PING` không cần auth), VNC, JetDirect.
+- **Tự động suy luận OS, Vai trò thiết bị** (`Router/Gateway`, `NAS`, `IP Camera/NVR`, `Network Printer`, `Industrial/PLC`, `IoT/ESP`, `VM/Container`, ...) & **Cảnh báo bảo mật cơ bản**.
+- **Deep Inspect (`[i]` / `--deep`)**: Đo ping nhiều lần (min/avg/max RTT), kích hoạt toàn bộ probe + quét ~200+ cổng phổ biến.
+
+### 3. Quét trạng thái các card mạng hiện tại (`scan_network_interfaces`)
+- Kiểm tra toàn bộ card mạng đang có trên máy (bao gồm card đang `UP`, `DOWN` / mất link, `wifi`, `ethernet`, `usb`, `bridge`, `tunnel`, `loopback`).
+- Thu thập: trạng thái `admin_state` / `oper_state`, `carrier`, loại card, driver/description, MAC, MTU, tốc độ link (`speed_mbps`) & duplex, Wi-Fi SSID (Linux), danh sách IPv4/IPv6, Gateway, DNS servers, và lưu lượng RX/TX (bytes, packets, errors).
+- Hỗ trợ xem trực tiếp trong TUI (phím `c` hoặc `C` ở màn hình chọn dải) hoặc CLI (`--scan-ifaces` / `--ifaces`) và xuất `JSON` / `Markdown`.
+
+### 4. Quét USB port & kiểm tra kết nối trên USB (`scan_usb_ports`)
+- Quét các cổng USB vật lý (hub/root hub ports: `connected` / `empty`) và toàn bộ thiết bị đang kết nối qua USB.
+- Thu thập: Bus/Device/Port path, `VID:PID`, hãng sản xuất (kết hợp **built-in USB VID table**), tên thiết bị, số serial, USB class (`HID`, `Mass Storage`, `USB Serial / CDC`, `USB Network Adapter`, `Video / Camera`, `USB Hub`, ...), phiên bản USB & tốc độ (`1.5 Mbps` đến `20 Gbps`), công suất cấp nguồn (`mA`), driver, và các endpoint OS gắn kèm (`/dev/ttyUSB0`, `/dev/ttyACM0`, `COM3`, `net:eth1`, `/dev/sdX`).
+- Hỗ trợ xem trực tiếp trong TUI (phím `u` hoặc `U` ở màn hình chọn dải) hoặc CLI (`--scan-usb` / `--usb`, kèm `--no-hubs` để ẩn hub) và xuất `JSON` / `Markdown`.
+
+### 5. Công cụ Modbus toàn diện (TCP & RTU / COM)
+- **Modbus Master Poller (`[M]` / `--modbus-tcp` / `--modbus-rtu`)**:
+  - Poll thiết bị Modbus TCP (IP/Port) và Modbus RTU (COM/Serial, không cần `pyserial`) với FC01..FC04, chế độ xem bảng giải mã `UINT16 / INT16 / HEX / DEC+HEX / DETAIL` và xuất `JSON / CSV / Markdown`.
+- **Quét Online Modbus Slaves (`[S]` / `[F2]` / `--modbus-scan-tcp` / `--modbus-scan-rtu`)**:
+  - **Modbus TCP**: quét đa luồng theo dải IP / CIDR (`192.168.1.0/24`, `192.168.1.1-50`) và/hoặc dải Unit ID (`1-32`, `1-247`) để phát hiện nhanh các slave đang online.
+  - **Modbus RTU**: quét tuần tự dải Slave ID (`1-247`) trên cổng COM/Serial.
+  - Nhận diện chính xác cả slave trả về dữ liệu hợp lệ lẫn slave phản hồi Modbus Exception nội bộ (ngoại trừ `0x0A/0x0B` Gateway offline); nhấn `[Enter]` trên slave tìm được trong TUI để chuyển ngay sang Poll.
+- **Giả lập Modbus Slave (`[G]` / `[F3]` / `--modbus-sim-tcp` / `--modbus-sim-rtu`)**:
+  - Giả lập **Modbus TCP Server** (bind `0.0.0.0` cho phép máy khác trong mạng LAN kết nối đọc/ghi cùng lúc nhiều client) và **Modbus RTU Slave** (lắng nghe trên cổng COM/Serial).
+  - Hỗ trợ đầy đủ **FC01, FC02, FC03, FC04 (Read)** và **FC05, FC06, FC15, FC16 (Write)** cho 4 vùng nhớ (`HR`, `IR`, `Coils`, `DI`).
+  - Cho phép **gán giá trị tĩnh** trực tiếp trong TUI hoặc CLI (`--mb-sim-hr`, `--mb-sim-ir`, `--mb-sim-coils`, `--mb-sim-di`), đồng thời hỗ trợ **tự động sinh dữ liệu biến thiên** (`static`, `increment`, `sine`, `random`, `ramp`) và xem log request theo thời gian thực.
+
+### 6. Công cụ MQTT 3.1.1 toàn diện (`[4] MQTT Tools ▸`)
+- **MQTT Broker Scanner (`[4] → [1]` / `--mqtt-scan`)**:
+  - Quét các MQTT Broker online theo dải IP / CIDR trên cổng TCP (`1883`) hoặc TLS/SSL (`8883`), kiểm tra chế độ **Anonymous** hay **Auth Required**, tự đọc `$SYS/broker/version` và xuất `JSON / CSV / Markdown`.
+- **MQTT Client Sub / Pub & IoT Auto-Publisher (`[4] → [2]` / `--mqtt-sub` / `--mqtt-pub`)**:
+  - Tùy chỉnh đầy đủ Host, Port, TLS/SSL, Verify Cert, Client ID, Username/Password, KeepAlive, Subscribe Topics (hỗ trợ wildcard `+` / `#`), QoS 0/1, Retain.
+  - Xem live stream RX/TX (tự định dạng JSON), lọc topic, Publish thủ công hoặc bật **Auto-Publish** theo pattern (`static`, `increment`, `sine`, `random`, `json_sensor`) với template `{val}`, `{seq}`, `{ts}`.
+- **Mini MQTT Broker Simulator (`[4] → [3]` / `--mqtt-broker`)**:
+  - Giả lập MQTT 3.1.1 Broker đa client ngay trên máy (`0.0.0.0:1883` hoặc IP/Port tùy chọn) cho thiết bị IoT / PLC / Gateway kết nối thật, hỗ trợ wildcard `+`/`#`, `QoS 0/1`, `Retain`, `Last Will (LWT)`, tùy chọn Anonymous hoặc Username/Password, và broadcast message trực tiếp từ Broker.
+
+### 7. Công cụ REST API (`[5] REST API ▸`)
+- **REST API Client (`[5] → [1]` / `--rest`)**:
+  - Truy vấn HTTP/HTTPS với đầy đủ phương thức `GET / POST / PUT / PATCH / DELETE / HEAD / OPTIONS`, tùy chỉnh Headers, Body (JSON/text), Auth (`none`, `bearer`, `basic`, `apikey`), bật/tắt TLS verify, chạy lặp định kỳ (`Count`, `Interval`), xem JSON pretty-print & Headers, lưu lịch sử và xuất `JSON / CSV / Markdown`.
+- **Mock REST Server (`[5] → [2]` / `--rest-mock`)**:
+  - Giả lập REST API Server đa luồng hỗ trợ sẵn **CORS** (tự phản hồi `OPTIONS 204`) để Web App (`fetch` / `axios`) gọi vào trực tiếp mà không cần backend thật.
+  - Tùy chỉnh Bind IP/Port, Endpoint Path (hoặc mở mọi đường dẫn), HTTP Status Code (`200/201/400/404/500/...`), mẫu dữ liệu tự biến thiên (`json_sensor`, `static`, `increment`, `sine`, `random`, `echo`), template `{val}`, `{seq}`, `{ts}`, `{method}`, `{path}`, độ trễ giả lập (`Delay ms`), thêm custom route trực tiếp lúc đang chạy và xem live request log.
+
+### 8. Công cụ WebSocket RFC 6455 (`[6] WebSocket ▸`)
+- **WebSocket Server Simulator (`[6] → [1]` / `--ws-sim`)**:
+  - Giả lập WebSocket Server đa client (`ws://`, và hỗ trợ `wss://` nếu truyền cert/key PEM) để Web App (`new WebSocket(...)`) kết nối trực tiếp.
+  - Tùy chỉnh Bind IP/Port/Path, chế độ phản hồi (`echo`, `ack_json`, `broadcast`, `off`), bật/tắt **Auto-Push** đẩy dữ liệu telemetry định kỳ (`json_sensor`, `static`, `increment`, `sine`, `random`), gửi Broadcast thủ công tới toàn bộ Web App đang kết nối và theo dõi live clients + traffic log.
+- **WebSocket Client (`[6] → [2]` / `--ws-client`)**:
+  - Kết nối tới bất kỳ WebSocket server `ws://` hoặc `wss://` nào, tùy chỉnh handshake headers và TLS verify, xem live RX/TX frames, gửi tin nhắn trực tiếp, gửi PING kiểm tra kết nối và xuất log `JSON / CSV / Markdown`.
+
+### 9. Portable đa nền tảng
+- Chạy trực tiếp trên **Windows**, **macOS**, **Linux** với Python 3.8+ mà **không cần `pip install`**.
+- Có sẵn script đóng gói thành **1 file duy nhất** (`dist/gbscanner.py` và `dist/gbscanner.pyz`) để copy mang đi bất kỳ đâu.
+
+## Cài đặt & Sử dụng
+
+### Chạy TUI tương tác (khuyên dùng)
+```bash
+python3 gbscanner.py
+# Hoặc chỉ định ngay dải IP:
+python3 gbscanner.py 192.168.1.0/24
+```
+
+### Chạy bằng 1 file portable duy nhất (sau khi build)
+```bash
+python3 build_portable.py
+python3 dist/gbscanner.py
+# Hoặc trên Windows:
+python dist\gbscanner.py
+```
+
+### Chạy chế độ CLI (script / pipe / xuất báo cáo)
+```bash
+# Liệt kê card mạng & subnet IPv4 hiện có
+python3 gbscanner.py --list-ifaces
+
+# Quét trạng thái chi tiết toàn bộ card mạng hiện tại & xuất báo cáo
+python3 gbscanner.py --scan-ifaces --json ifaces.json --md ifaces.md
+
+# Quét USB port & kiểm tra kết nối thiết bị trên USB
+python3 gbscanner.py --scan-usb --json usb.json --md usb.md
+python3 gbscanner.py --scan-usb --no-hubs
+
+# Quét dải IP ở chế độ CLI với SNMP và xuất báo cáo
+python3 gbscanner.py 192.168.1.0/24 --cli --profile standard --snmp --json report.json --md report.md
+
+# Ping trực tiếp địa chỉ IP / hostname (hoặc chạy liên tục với --ping-count 0)
+python3 gbscanner.py --ping 8.8.8.8 --ping-count 4 --ping-interval 1.0
+python3 gbscanner.py --ping 192.168.1.1 --ping-count 0 --json ping.json
+
+# Quét nhanh một dải nhỏ với cổng tùy chỉnh
+python3 gbscanner.py 192.168.1.1-50 --cli --ports 22,80,443,502,1883,3389,8080
+
+# Quét các Modbus TCP Slave đang online trong subnet (hoặc theo dải Unit ID)
+python3 gbscanner.py --modbus-scan-tcp 192.168.1.0/24 --mb-port 502 --mb-units 1 --json mb_slaves.json
+python3 gbscanner.py --modbus-scan-tcp 192.168.1.50 --mb-port 502 --mb-units 1-32
+
+# Quét các Modbus RTU Slave đang online trên cổng COM theo dải Slave ID
+python3 gbscanner.py --modbus-scan-rtu COM3 --mb-baud 9600 --mb-units 1-32
+
+# Giả lập Modbus TCP Slave (bind 0.0.0.0:502 cho máy khác kết nối đọc/ghi)
+python3 gbscanner.py --modbus-sim-tcp 0.0.0.0 --mb-port 502 --mb-unit 1 --mb-sim-hr "0=100,1=250,2=-50,10-15=500" --mb-sim-coils "0=1,2=1"
+# Giả lập Modbus TCP Slave với sóng sine tự động biến thiên
+python3 gbscanner.py --modbus-sim-tcp 0.0.0.0 --mb-port 1502 --mb-unit 1 --mb-sim-pattern sine --mb-qty 20 --mb-sim-min 0 --mb-sim-max 1000
+
+# Giả lập Modbus RTU Slave trên cổng COM
+python3 gbscanner.py --modbus-sim-rtu COM4 --mb-baud 9600 --mb-unit 1 --mb-sim-pattern increment --mb-qty 10
+
+# Quét các MQTT Broker online trong mạng LAN (TCP 1883 hoặc thêm --mqtt-tls cho 8883)
+python3 gbscanner.py --mqtt-scan 192.168.1.0/24 --mqtt-port 1883 --json mqtt_brokers.json
+
+# Kết nối MQTT Client: Subscribe tất cả topic hoặc Publish / Auto-Publish
+python3 gbscanner.py --mqtt-sub 192.168.1.50 --mqtt-port 1883 --mqtt-topic "factory/#"
+python3 gbscanner.py --mqtt-pub 192.168.1.50 --mqtt-topic "factory/temp" --mqtt-pattern json_sensor --mqtt-count 5 --mqtt-interval 1.0
+
+# Chạy Mini MQTT Broker Simulator (cho phép máy/thiết bị khác kết nối thật)
+python3 gbscanner.py --mqtt-broker 0.0.0.0 --mqtt-port 1883
+python3 gbscanner.py --mqtt-broker 0.0.0.0 --mqtt-port 1883 --mqtt-require-auth --mqtt-user admin --mqtt-pass secret
+
+# Truy vấn REST API (GET/POST, Bearer/Basic/APIKey Auth, lặp polling, xuất báo cáo)
+python3 gbscanner.py --rest http://127.0.0.1:8080/api/data --rest-method GET --rest-count 3 --rest-interval 1.0 --json rest.json
+python3 gbscanner.py --rest https://api.example.com/v1/items --rest-method POST --rest-auth bearer --rest-token MY_TOKEN --rest-body '{"name":"sensor1"}'
+
+# Chạy Mock REST Server (hỗ trợ CORS cho Web App kết nối test)
+python3 gbscanner.py --rest-mock 0.0.0.0 --rest-port 8080 --rest-path /api/data --rest-pattern json_sensor --rest-delay-ms 50
+
+# Chạy WebSocket Server Simulator (cho Web App kết nối qua new WebSocket("ws://<IP>:8765/ws"))
+python3 gbscanner.py --ws-sim 0.0.0.0 --ws-port 8765 --ws-path /ws --ws-reply echo --ws-auto-push --ws-pattern json_sensor --ws-interval 1.0
+
+# Kết nối WebSocket Client tới ws:// hoặc wss:// server
+python3 gbscanner.py --ws-client ws://127.0.0.1:8765/ws --ws-send '{"cmd":"ping"}' --ws-count 3
+```
+
+## Điều khiển bằng Menu số trong TUI (không cần phím chữ cái)
+
+| Phím | Chức năng |
+|---|---|
+| `1`..`9` ở **Main Menu** | `[1]` Network Scan · `[2]` Ping IP/Host · `[3]` Modbus Tools ▸ · `[4]` MQTT Tools ▸ · `[5]` REST API ▸ · `[6]` WebSocket ▸ · `[7]` Network Cards · `[8]` USB Ports · `[9]` Help |
+| `1`..`3` ở **Modbus Sub-menu** | `[1]` Modbus Poller · `[2]` Modbus Slave Scan · `[3]` Modbus Slave Simulator |
+| `1`..`3` ở **MQTT Sub-menu** | `[1]` MQTT Broker Scan · `[2]` MQTT Client (Sub/Pub) · `[3]` Mini MQTT Broker Simulator |
+| `1`..`2` ở **REST API Sub-menu** | `[1]` REST API Client · `[2]` Mock REST Server |
+| `1`..`2` ở **WebSocket Sub-menu** | `[1]` WebSocket Server Simulator · `[2]` WebSocket Client |
+| `1`..`9` ở các màn hình con | Chọn trực tiếp chức năng theo đúng số hiển thị trên thanh menu bên dưới |
+| `0` hoặc `Esc` | Quay lại menu trước (hoặc thoát ở Main Menu) |
+| `↑` / `↓`, `PgUp` / `PgDn` | Chọn mục trong danh sách & cuộn khung chi tiết |
+| `←` / `→` | Đổi tùy chọn trong form cài đặt (hoặc giảm/tăng giá trị thanh ghi trong Modbus Sim) |
+| `Enter` | Xác nhận / Mở mục đang chọn |
+| `Ctrl+C` | Thoát nhanh chương trình |
+
+## Kiểm thử
+
+```bash
+python3 -m unittest discover -s tests -v
+```
