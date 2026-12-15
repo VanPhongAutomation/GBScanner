@@ -104,7 +104,13 @@ from gbscanner.rest_api import (
 )
 from gbscanner.scanner import IPScanner, classify_host, collect_findings, export_csv, export_json, export_markdown
 from gbscanner.targets import detect_local_interfaces, parse_ports_spec, parse_target_spec
-from gbscanner.trend import TrendSession, extract_numeric_fields, render_trend_chart
+from gbscanner.trend import (
+    TrendSession,
+    extract_numeric_fields,
+    list_trend_csv_files,
+    load_trend_from_csv,
+    render_trend_chart,
+)
 from gbscanner.tui import ScannerTUI, _decode_posix_escape_seq, visible_len
 from gbscanner.usb import (
     _parse_lsusb_output,
@@ -574,6 +580,8 @@ class TestClassifierAndLocalHttpScan(unittest.TestCase):
             "ws_client",
             "ws_client_setup",
             "trend",
+            "trend_csv_picker",
+            "hw_menu",
             "help",
             "export",
             "custom_ports",
@@ -1332,6 +1340,18 @@ class TestNumericMenuAndPing(unittest.TestCase):
         self.assertEqual(tui.mode, "ws_server_setup")
         tui._handle_key("ESC", 30)
         self.assertEqual(tui.mode, "ws_menu")
+        tui._handle_key("0", 30)
+        self.assertEqual(tui.mode, "home_menu")
+
+        # [7] -> trend_csv_picker -> [0] -> home_menu
+        tui._handle_key("7", 30)
+        self.assertEqual(tui.mode, "trend_csv_picker")
+        tui._handle_key("0", 30)
+        self.assertEqual(tui.mode, "home_menu")
+
+        # [8] -> hw_menu -> [0] -> home_menu
+        tui._handle_key("8", 30)
+        self.assertEqual(tui.mode, "hw_menu")
         tui._handle_key("0", 30)
         self.assertEqual(tui.mode, "home_menu")
 
@@ -2169,6 +2189,80 @@ class TestTrendAndLinuxTerminal(unittest.TestCase):
         for seq, expected in (("Op", "0"), ("Oq", "1"), ("Or", "2"), ("Os", "3"), ("Oy", "9"), ("OM", "ENTER")):
             self.assertEqual(_decode_posix_escape_seq(seq), expected)
         self.assertEqual(_decode_posix_escape_seq(""), "ESC")
+
+    def test_trend_csv_loader_pan_zoom_tui_picker_and_cli_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            rec_dir = os.path.join(tmp, "datarecord")
+            rec_s = TrendSession(protocol="modbus", title="Rec", record_dir=rec_dir)
+            csv_path = rec_s.start_record(record_dir=rec_dir)
+            for i in range(150):
+                rec_s.add_sample(
+                    {"HR[0]": 20.0 + (i % 30), "HR[1]": 50.0 + (i % 15)},
+                    mono_ts=float(i) * 0.5,
+                )
+            _, saved_rows = rec_s.stop_record()
+            self.assertEqual(saved_rows, 150)
+
+            # Discover CSV files in datarecord/
+            found = list_trend_csv_files(rec_dir)
+            self.assertEqual(len(found), 1)
+            self.assertEqual(found[0]["path"], csv_path)
+
+            # Load into playback TrendSession
+            loaded = load_trend_from_csv(csv_path)
+            self.assertTrue(loaded.is_playback)
+            self.assertEqual(loaded.total_samples, 150)
+            self.assertEqual([c.name for c in loaded.get_channels()], ["HR[0]", "HR[1]"])
+
+            # Zoom to 60 and pan left/right/home/end
+            loaded.window_size = 60
+            off1 = loaded.pan_view(-20)
+            self.assertEqual(off1, 20)
+            off2 = loaded.pan_to_start()
+            self.assertEqual(off2, 90)
+            off3 = loaded.pan_to_end()
+            self.assertEqual(off3, 0)
+
+            # TUI Main Menu [7] -> trend_csv_picker -> ENTER -> opens playback Trend
+            tui = ScannerTUI()
+            tui.trend_record_dir = rec_dir
+            try:
+                tui._handle_key("7", 30)
+                self.assertEqual(tui.mode, "trend_csv_picker")
+                self.assertEqual(len(tui.trend_csv_files), 1)
+                self.assertTrue(len(tui._build_frame(120, 30)) <= 30)
+
+                tui._handle_key("ENTER", 30)
+                self.assertEqual(tui.mode, "trend")
+                self.assertTrue(tui.trend_session.is_playback)
+                self.assertEqual(tui.trend_session.total_samples, 150)
+
+                # Zoom to 60 via [4], pan left via LEFT, then Fit ALL via [3]
+                tui.trend_session.window_size = 60
+                tui._handle_key("LEFT", 30)
+                self.assertGreater(tui.trend_session.view_offset, 0)
+                tui._handle_key("3", 30)
+                self.assertEqual(tui.trend_session.window_size, 0)
+                self.assertEqual(tui.trend_session.view_offset, 0)
+                self.assertTrue(len(tui._build_frame(120, 30)) <= 30)
+
+                # Custom path prompt via [2] (OpenCSV) -> [2] (Custom Path)
+                tui._handle_key("2", 30)
+                self.assertEqual(tui.mode, "trend_csv_picker")
+                tui._handle_key("2", 30)
+                self.assertTrue(tui.trend_csv_prompt)
+                tui.trend_csv_prompt_buf = csv_path
+                tui._handle_key("ENTER", 30)
+                self.assertEqual(tui.mode, "trend")
+                self.assertEqual(tui.trend_session.source_csv_path, csv_path)
+            finally:
+                tui._stop_all_background()
+
+        # Verify CLI --trend-csv & --trend-style flags
+        parser = build_parser()
+        args = parser.parse_args(["--trend-csv", "datarecord/sample.csv", "--trend-style", "area"])
+        self.assertEqual(args.trend_csv, "datarecord/sample.csv")
+        self.assertEqual(args.trend_style, "area")
 
 
 if __name__ == "__main__":

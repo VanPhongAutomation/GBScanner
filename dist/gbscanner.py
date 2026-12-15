@@ -8590,7 +8590,7 @@ TREND_COLORS: Tuple[str, ...] = (
     "\x1b[94m",  # Bright Blue
 )
 TREND_STYLES: Tuple[str, ...] = ("line", "area", "smooth", "braille")
-TREND_WINDOWS: Tuple[int, ...] = (60, 120, 240, 500, 1000)
+TREND_WINDOWS: Tuple[int, ...] = (60, 120, 240, 500, 1000, 0)  # 0 = ALL
 DATARECORD_DIR = "datarecord"
 
 _TR_AREA_BLOCKS: Tuple[str, ...] = (" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█")
@@ -8726,17 +8726,33 @@ class TrendChannel:
             return None
         return self.points[-1][1] - self.points[-2][1]
 
-    def stats(self, window: int = 0) -> Tuple[Optional[float], Optional[float], Optional[float], Optional[float]]:
+    def visible_slice(self, window: int = 0, offset: int = 0) -> Tuple[List[Tuple[float, float]], int, int, int]:
+        """Return (points_slice, start_idx, end_idx, total_len) for pan/zoom windowing."""
+        pts_all = list(self.points)
+        total = len(pts_all)
+        if total == 0:
+            return [], 0, 0, 0
+        if window <= 0 or total <= window:
+            return pts_all, 0, total, total
+        max_off = max(0, total - window)
+        eff_off = max(0, min(offset, max_off))
+        end_i = total - eff_off
+        start_i = max(0, end_i - window)
+        return pts_all[start_i:end_i], start_i, end_i, total
+
+    def stats(
+        self, window: int = 0, offset: int = 0
+    ) -> Tuple[Optional[float], Optional[float], Optional[float], Optional[float]]:
         """Return (last, min, avg, max) over the visible window (0 = all points)."""
-        if not self.points:
+        pts, _, _, _ = self.visible_slice(window=window, offset=offset)
+        if not pts:
             return None, None, None, None
-        pts = list(self.points)[-window:] if window > 0 else list(self.points)
         vals = [v for _, v in pts]
         return vals[-1], min(vals), sum(vals) / len(vals), max(vals)
 
 
 class TrendSession:
-    """Thread-safe multi-series live Trend buffer + real-time CSV recorder (datarecord/)."""
+    """Thread-safe multi-series live Trend buffer + real-time CSV recorder (datarecord/) + CSV playback."""
 
     def __init__(
         self,
@@ -8745,16 +8761,23 @@ class TrendSession:
         window_size: int = 120,
         style: str = "line",
         max_channels: int = 6,
+        max_points: int = 2000,
         record_dir: str = DATARECORD_DIR,
+        is_playback: bool = False,
+        source_csv_path: Optional[str] = None,
     ) -> None:
         self.protocol = protocol
         self.title = title
         self.window_size = window_size if window_size in TREND_WINDOWS else 120
         self.style = style if style in TREND_STYLES else "line"
         self.max_channels = max(1, max_channels)
+        self.max_points = max(200, max_points)
         self.record_dir = record_dir
+        self.is_playback = is_playback
+        self.source_csv_path = source_csv_path
 
         self.paused: bool = False
+        self.view_offset: int = 0
         self.y_min_fixed: Optional[float] = None
         self.y_max_fixed: Optional[float] = None
         self.channel_filter: List[str] = []
@@ -8840,6 +8863,37 @@ class TrendSession:
             self._channels.clear()
             self._channel_order.clear()
             self._total_samples = 0
+            self.view_offset = 0
+
+    def max_channel_samples(self) -> int:
+        with self._lock:
+            return max((ch.sample_count for ch in self._channels.values() if ch.enabled), default=0)
+
+    def pan_view(self, delta: int) -> int:
+        """Pan visible window left (delta < 0 -> older) or right (delta > 0 -> newer). Returns new offset."""
+        with self._lock:
+            total = self.max_channel_samples()
+            if self.window_size <= 0 or total <= self.window_size:
+                self.view_offset = 0
+                return 0
+            max_off = total - self.window_size
+            # Moving left into history increases offset from right edge
+            self.view_offset = max(0, min(max_off, self.view_offset - delta))
+            return self.view_offset
+
+    def pan_to_start(self) -> int:
+        with self._lock:
+            total = self.max_channel_samples()
+            if self.window_size <= 0 or total <= self.window_size:
+                self.view_offset = 0
+            else:
+                self.view_offset = total - self.window_size
+            return self.view_offset
+
+    def pan_to_end(self) -> int:
+        with self._lock:
+            self.view_offset = 0
+            return 0
 
     def toggle_channel(self, index: int) -> Optional[str]:
         with self._lock:
@@ -8879,7 +8933,7 @@ class TrendSession:
                     if len(self._channel_order) >= self.max_channels:
                         continue
                     color = TREND_COLORS[len(self._channel_order) % len(TREND_COLORS)]
-                    self._channels[name] = TrendChannel(name=name, color=color)
+                    self._channels[name] = TrendChannel(name=name, color=color, max_points=self.max_points)
                     self._channel_order.append(name)
                 filtered[name] = float(raw_val)
 
@@ -9134,12 +9188,15 @@ def render_trend_chart(session: TrendSession, width: int, height: int) -> List[s
     channels = [ch for ch in session.get_channels() if ch.enabled]
     win = session.window_size
 
-    # Collect visible data per channel
+    # Collect visible data per channel (respecting zoom window + pan offset)
     series_data: List[Tuple[TrendChannel, List[float], List[float]]] = []
     all_vals: List[float] = []
     max_len = 0
+    vis_start = 0
+    vis_end = 0
+    total_pts = 0
     for ch in channels:
-        pts = list(ch.points)[-win:]
+        pts, s_i, e_i, tot = ch.visible_slice(window=win, offset=session.view_offset)
         if pts:
             ts_list = [t for t, _ in pts]
             val_list = [v for _, v in pts]
@@ -9147,6 +9204,10 @@ def render_trend_chart(session: TrendSession, width: int, height: int) -> List[s
             all_vals.extend(val_list)
             if len(val_list) > max_len:
                 max_len = len(val_list)
+            if tot > total_pts:
+                total_pts = tot
+                vis_start = s_i
+                vis_end = e_i
 
     if session.y_min_fixed is not None and session.y_max_fixed is not None:
         y_min, y_max = session.y_min_fixed, session.y_max_fixed
@@ -9288,22 +9349,218 @@ def render_trend_chart(session: TrendSession, width: int, height: int) -> List[s
     # Bottom X-axis line
     lines.append(f"{TREND_DIM}{' ' * 8} └{'─' * plot_w}{TREND_RESET}")
 
-    # X-axis footer labels (time span or sample count)
-    left_lbl = f"-{max_len} pts" if max_len else f"-{win} pts"
-    mid_lbl = f"samples: {max_len}/{win}"
-    right_lbl = "now"
-    if series_data:
-        first_ts = min(ts[0] for _, ts, _ in series_data)
-        last_ts = max(ts[-1] for _, ts, _ in series_data)
-        span_s = max(0.0, last_ts - first_ts)
-        if span_s >= 1.0:
-            left_lbl = f"-{span_s:.0f}s"
+    # X-axis footer labels (time span or sample range)
+    win_lbl = "ALL" if win <= 0 else str(win)
+    if session.is_playback and total_pts > 0:
+        left_lbl = f"#{vis_start + 1}"
+        mid_lbl = f"rows {vis_start + 1}..{vis_end} / {total_pts} (win={win_lbl})"
+        right_lbl = f"#{vis_end}"
+        if series_data:
+            t0 = min(ts[0] for _, ts, _ in series_data)
+            t1 = max(ts[-1] for _, ts, _ in series_data)
+            if t1 > t0:
+                left_lbl = f"t={t0:.1f}s"
+                right_lbl = f"t={t1:.1f}s"
+    else:
+        left_lbl = f"-{max_len} pts" if max_len else f"-{win_lbl} pts"
+        mid_lbl = f"samples: {max_len}/{win_lbl}" if session.view_offset == 0 else f"rows {vis_start + 1}..{vis_end}/{total_pts}"
+        right_lbl = "now" if session.view_offset == 0 else f"-{session.view_offset} pts"
+        if series_data and session.view_offset == 0:
+            first_ts = min(ts[0] for _, ts, _ in series_data)
+            last_ts = max(ts[-1] for _, ts, _ in series_data)
+            span_s = max(0.0, last_ts - first_ts)
+            if span_s >= 1.0:
+                left_lbl = f"-{span_s:.0f}s"
 
     gap1 = max(1, (plot_w - len(left_lbl) - len(mid_lbl) - len(right_lbl)) // 2)
     gap2 = max(1, plot_w - len(left_lbl) - gap1 - len(mid_lbl) - len(right_lbl))
     x_row = (" " * y_label_w) + f"{TREND_DIM}{left_lbl}{' ' * gap1}{mid_lbl}{' ' * gap2}{right_lbl}{TREND_RESET}"
     lines.append(x_row)
     return lines
+
+
+_TR_CSV_SKIP_COLS = {
+    "timestamp",
+    "elapsed_sec",
+    "elapsed",
+    "time",
+    "date",
+    "datetime",
+    "seq",
+    "cycle",
+    "packet",
+    "index",
+    "id",
+}
+
+
+def _tr_parse_iso_ts(raw: str) -> Optional[float]:
+    s = (raw or "").strip()
+    if not s:
+        return None
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        return datetime.fromisoformat(s).timestamp()
+    except ValueError:
+        return None
+
+
+def list_trend_csv_files(record_dir: str = DATARECORD_DIR) -> List[Dict[str, Any]]:
+    """List recorded CSV files in `record_dir` sorted newest-first."""
+    target = (record_dir or DATARECORD_DIR).strip() or DATARECORD_DIR
+    if not os.path.isdir(target):
+        return []
+    items: List[Dict[str, Any]] = []
+    try:
+        for name in os.listdir(target):
+            if not name.lower().endswith(".csv"):
+                continue
+            full = os.path.join(target, name)
+            if not os.path.isfile(full):
+                continue
+            try:
+                st = os.stat(full)
+                mtime = st.st_mtime
+                size_b = st.st_size
+            except OSError:
+                continue
+            items.append(
+                {
+                    "name": name,
+                    "path": full,
+                    "size_bytes": size_b,
+                    "mtime": mtime,
+                    "mtime_str": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(mtime)),
+                }
+            )
+    except OSError:
+        return []
+    items.sort(key=lambda x: x["mtime"], reverse=True)
+    return items
+
+
+def load_trend_from_csv(filepath: str, max_channels: int = 12) -> TrendSession:
+    """
+    Load a recorded or exported CSV file into a playback TrendSession.
+    Auto-detects numeric data columns and time axis (`elapsed_sec` or ISO `timestamp`).
+    """
+    path = (filepath or "").strip().strip('"').strip("'")
+    if not path:
+        raise ValueError("CSV file path cannot be empty.")
+    if not os.path.isfile(path):
+        raise ValueError(f"CSV file not found: {path}")
+
+    with open(path, "r", encoding="utf-8-sig", newline="") as f:
+        reader = csv.reader(f)
+        rows = list(reader)
+
+    if len(rows) < 2:
+        raise ValueError("CSV file has no data rows to plot.")
+
+    raw_headers = [h.strip() for h in rows[0]]
+    headers: List[str] = []
+    seen_h: Dict[str, int] = {}
+    for idx, h in enumerate(raw_headers):
+        base = h or f"col_{idx + 1}"
+        cnt = seen_h.get(base, 0)
+        seen_h[base] = cnt + 1
+        headers.append(base if cnt == 0 else f"{base}_{cnt + 1}")
+
+    data_rows = [r for r in rows[1:] if any(c.strip() for c in r)]
+    if not data_rows:
+        raise ValueError("CSV file contains only empty rows.")
+
+    elapsed_idx: Optional[int] = None
+    ts_idx: Optional[int] = None
+    for idx, h in enumerate(headers):
+        hl = h.lower()
+        if elapsed_idx is None and hl in ("elapsed_sec", "elapsed", "elapsed_s"):
+            elapsed_idx = idx
+        elif ts_idx is None and hl in ("timestamp", "time", "datetime"):
+            ts_idx = idx
+
+    # Discover numeric columns (skipping pure time/index columns)
+    numeric_cols: List[Tuple[int, str]] = []
+    for idx, h in enumerate(headers):
+        if h.lower() in _TR_CSV_SKIP_COLS:
+            continue
+        has_num = False
+        for r in data_rows[:200]:
+            if idx >= len(r):
+                continue
+            cell = r[idx].strip()
+            if not cell or cell.lower() in ("true", "false", "nan", "inf", "-inf"):
+                continue
+            try:
+                val = float(cell)
+                if not math.isnan(val) and not math.isinf(val):
+                    has_num = True
+                    break
+            except ValueError:
+                continue
+        if has_num:
+            numeric_cols.append((idx, h))
+            if len(numeric_cols) >= max_channels:
+                break
+
+    if not numeric_cols:
+        raise ValueError("No numeric data columns found in CSV file.")
+
+    # Parse timestamps + numeric rows
+    base_ts: Optional[float] = None
+    parsed_rows: List[Tuple[float, str, Dict[str, float]]] = []
+    for r_idx, r in enumerate(data_rows):
+        t_val: Optional[float] = None
+        ts_raw = r[ts_idx].strip() if (ts_idx is not None and ts_idx < len(r)) else ""
+        if elapsed_idx is not None and elapsed_idx < len(r):
+            try:
+                t_val = float(r[elapsed_idx].strip())
+            except ValueError:
+                t_val = None
+        if t_val is None and ts_raw:
+            epoch = _tr_parse_iso_ts(ts_raw)
+            if epoch is not None:
+                if base_ts is None:
+                    base_ts = epoch
+                t_val = max(0.0, epoch - base_ts)
+        if t_val is None:
+            t_val = float(r_idx)
+
+        vals: Dict[str, float] = {}
+        for c_idx, c_name in numeric_cols:
+            if c_idx >= len(r):
+                continue
+            cell = r[c_idx].strip()
+            if not cell or cell.lower() in ("true", "false"):
+                continue
+            try:
+                v = float(cell)
+                if not math.isnan(v) and not math.isinf(v):
+                    vals[c_name] = v
+            except ValueError:
+                continue
+        if vals:
+            parsed_rows.append((t_val, ts_raw, vals))
+
+    if not parsed_rows:
+        raise ValueError("CSV file has no valid numeric sample rows.")
+
+    n_rows = len(parsed_rows)
+    init_win = 0 if n_rows <= 500 else 240
+    session = TrendSession(
+        protocol="csv",
+        title=f"CSV Trend: {os.path.basename(path)}",
+        window_size=init_win,
+        style="line",
+        max_channels=max(6, len(numeric_cols)),
+        max_points=max(2000, n_rows + 10),
+        is_playback=True,
+        source_csv_path=path,
+    )
+    for t_val, ts_raw, vals in parsed_rows:
+        session.add_sample(vals, timestamp_iso=ts_raw or None, mono_ts=t_val)
+    return session
 
 # === probes.py ===
 """Zero-dependency network probes: Ping, ARP, rDNS, NBNS, mDNS, SSDP/UPnP, SNMP, TCP & HTTP/TLS."""
@@ -11382,6 +11639,7 @@ class ScannerTUI:
         timeout: float = 0.8,
         workers: int = 96,
         do_snmp: bool = False,
+        initial_trend_csv: Optional[str] = None,
     ) -> None:
         self.scanner = IPScanner()
         self.interfaces: List[NetworkInterface] = detect_local_interfaces()
@@ -11708,6 +11966,13 @@ class ScannerTUI:
         self.trend_last_sim_ts: float = 0.0
         self.trend_mb_mode_idx: int = 0
         self.trend_record_dir: str = DATARECORD_DIR
+        self.trend_csv_files: List[Dict[str, Any]] = []
+        self.trend_csv_idx: int = 0
+        self.trend_csv_scroll: int = 0
+        self.trend_csv_prompt: bool = False
+        self.trend_csv_prompt_buf: str = ""
+        self.trend_csv_origin: str = "home_menu"
+        self.hw_menu_cursor: int = 0
 
         # Modal / overlay states:
         # "home_menu", "modbus_menu", "main", "range_picker", "filter", "export", "help",
@@ -11720,6 +11985,8 @@ class ScannerTUI:
         self.recent_targets: List[str] = []
         if self.target_spec:
             self.recent_targets.append(self.target_spec)
+        if initial_trend_csv:
+            self._open_trend_csv_file(initial_trend_csv, from_mode="home_menu")
 
     def _set_status(self, msg: str) -> None:
         self.status_message = msg
@@ -12216,6 +12483,39 @@ class ScannerTUI:
             self.trend_session.title = title
         self.trend_origin = source
         self.mode = "trend"
+
+    def _open_trend_csv_picker(self, from_mode: str = "home_menu") -> None:
+        self.trend_csv_origin = from_mode
+        self.trend_csv_files = list_trend_csv_files(self.trend_record_dir)
+        self.trend_csv_idx = 0
+        self.trend_csv_scroll = 0
+        self.trend_csv_prompt = False
+        self.trend_csv_prompt_buf = ""
+        self.mode = "trend_csv_picker"
+        if self.trend_csv_files:
+            self._set_status(f"Found {len(self.trend_csv_files)} CSV file(s) in {self.trend_record_dir}/")
+        else:
+            self._set_status(f"No CSV files in {self.trend_record_dir}/. Press [2] to enter any CSV path.")
+
+    def _open_trend_csv_file(self, filepath: str, from_mode: str = "trend_csv_picker") -> bool:
+        try:
+            session = load_trend_from_csv(filepath)
+        except (ValueError, OSError) as exc:
+            self._set_status(f"CSV load error: {exc}")
+            return False
+        self._stop_trend_recording_if_active()
+        self.trend_session = session
+        self.trend_source = "csv"
+        self.trend_origin = from_mode
+        self.trend_ch_idx = 0
+        self.trend_prompt = None
+        self.trend_prompt_buf = ""
+        self.mode = "trend"
+        self._set_status(
+            f"Loaded CSV '{os.path.basename(filepath)}' ({session.total_samples} rows, "
+            f"{len(session.get_channels())} channels). Use ←/→ to pan, [4] to zoom."
+        )
+        return True
 
     def _feed_trend_ping_sample(self, sample: PingSample) -> None:
         ts = self.trend_session
@@ -14180,6 +14480,12 @@ class ScannerTUI:
         if self.mode == "trend":
             return self._handle_trend_key(key)
 
+        if self.mode == "trend_csv_picker":
+            return self._handle_trend_csv_picker_key(key)
+
+        if self.mode == "hw_menu":
+            return self._handle_hw_menu_key(key)
+
         if self.mode == "ping_setup":
             return self._handle_ping_setup_key(key)
 
@@ -14345,8 +14651,8 @@ class ScannerTUI:
             ("4", "MQTT Tools    ▸", "Sub-menu: [1] Broker Scan  [2] Client Sub/Pub  [3] Mini Broker"),
             ("5", "REST API      ▸", "Sub-menu: [1] REST Client (HTTP/HTTPS)  [2] Mock REST Server"),
             ("6", "WebSocket     ▸", "Sub-menu: [1] WebSocket Server Sim  [2] WebSocket Client"),
-            ("7", "Network Cards", "Kiểm tra trạng thái chi tiết các card mạng hiện tại"),
-            ("8", "USB Ports", "Quét cổng USB & thiết bị kết nối (COM / Serial / Hub)"),
+            ("7", "Trend CSV Viewer", "Đọc & xem lại đồ thị Trend từ file CSV (datarecord/ hoặc tùy chọn)"),
+            ("8", "Hardware & NICs ▸", "Sub-menu: [1] Network Cards  [2] USB Ports"),
             ("9", "Help / Guide", "Hướng dẫn sử dụng & danh sách chức năng"),
             ("0", "Exit", "Thoát GBScanner"),
         ]
@@ -14374,14 +14680,101 @@ class ScannerTUI:
             self.ws_menu_cursor = 0
             self.mode = "ws_menu"
         elif num == "7":
-            self._refresh_adapters()
-            self.mode = "interfaces"
+            self._open_trend_csv_picker("home_menu")
         elif num == "8":
-            self._refresh_usb()
-            self.mode = "usb"
+            self.hw_menu_cursor = 0
+            self.mode = "hw_menu"
         elif num == "9":
             self.help_origin = "home_menu"
             self.mode = "help"
+        return False
+
+    def _hw_menu_items(self) -> List[Tuple[str, str, str]]:
+        return [
+            ("1", "Network Cards", "Kiểm tra trạng thái chi tiết các card mạng hiện tại (IP, MAC, Speed, RX/TX)"),
+            ("2", "USB Ports", "Quét cổng USB & thiết bị kết nối (VID:PID, Driver, COM / ttyUSB)"),
+            ("0", "Back to Main Menu", "Quay về Menu chính"),
+        ]
+
+    def _activate_hw_menu_choice(self, num: str) -> bool:
+        if num == "0":
+            self.mode = "home_menu"
+        elif num == "1":
+            self._refresh_adapters()
+            self.mode = "interfaces"
+        elif num == "2":
+            self._refresh_usb()
+            self.mode = "usb"
+        return False
+
+    def _handle_hw_menu_key(self, key: str) -> bool:
+        items = self._hw_menu_items()
+        if key in ("0", "ESC"):
+            self.mode = "home_menu"
+            return False
+        if key in ("1", "2"):
+            return self._activate_hw_menu_choice(key)
+        if key == "UP":
+            self.hw_menu_cursor = (self.hw_menu_cursor - 1) % len(items)
+        elif key in ("DOWN", "TAB"):
+            self.hw_menu_cursor = (self.hw_menu_cursor + 1) % len(items)
+        elif key in ("ENTER", " "):
+            return self._activate_hw_menu_choice(items[self.hw_menu_cursor][0])
+        return False
+
+    def _handle_trend_csv_picker_key(self, key: str) -> bool:
+        if self.trend_csv_prompt:
+            if key == "ESC":
+                self.trend_csv_prompt = False
+                self.trend_csv_prompt_buf = ""
+                return False
+            if key == "ENTER":
+                raw = self.trend_csv_prompt_buf.strip()
+                self.trend_csv_prompt = False
+                self.trend_csv_prompt_buf = ""
+                if raw:
+                    self._open_trend_csv_file(raw, from_mode="trend_csv_picker")
+                return False
+            if key == "BACKSPACE":
+                self.trend_csv_prompt_buf = self.trend_csv_prompt_buf[:-1]
+                return False
+            if len(key) == 1 and key.isprintable():
+                self.trend_csv_prompt_buf += key
+            return False
+
+        if key in ("0", "ESC"):
+            self.mode = self.trend_csv_origin or "home_menu"
+            return False
+        if key in ("1", "ENTER"):
+            if self.trend_csv_files and 0 <= self.trend_csv_idx < len(self.trend_csv_files):
+                self._open_trend_csv_file(self.trend_csv_files[self.trend_csv_idx]["path"], from_mode="trend_csv_picker")
+            else:
+                self.trend_csv_prompt = True
+                self.trend_csv_prompt_buf = ""
+            return False
+        if key == "2":
+            self.trend_csv_prompt = True
+            self.trend_csv_prompt_buf = ""
+            return False
+        if key == "3":
+            self.trend_csv_files = list_trend_csv_files(self.trend_record_dir)
+            self.trend_csv_idx = 0
+            self.trend_csv_scroll = 0
+            self._set_status(f"Refreshed {self.trend_record_dir}/: {len(self.trend_csv_files)} CSV file(s).")
+            return False
+
+        n = len(self.trend_csv_files)
+        if key == "UP":
+            if self.trend_csv_idx > 0:
+                self.trend_csv_idx -= 1
+        elif key == "DOWN":
+            if n and self.trend_csv_idx < n - 1:
+                self.trend_csv_idx += 1
+        elif key == "PGUP":
+            self.trend_csv_idx = max(0, self.trend_csv_idx - 8)
+        elif key == "PGDN":
+            if n:
+                self.trend_csv_idx = min(n - 1, self.trend_csv_idx + 8)
         return False
 
     def _handle_home_menu_key(self, key: str) -> bool:
@@ -15067,7 +15460,9 @@ class ScannerTUI:
             self.trend_prompt_buf = ",".join(ts.channel_filter)
             return False
         if key == "2":
-            if ts.is_recording:
+            if ts.is_playback:
+                self._open_trend_csv_picker("home_menu")
+            elif ts.is_recording:
                 fp, rows = ts.stop_record()
                 self._set_status(f"Stopped REC ({rows} rows saved -> {fp})")
             else:
@@ -15078,13 +15473,20 @@ class ScannerTUI:
                     self._set_status(f"Record start failed: {exc}")
             return False
         if key == "3":
-            ts.paused = not ts.paused
-            self._set_status(f"Trend Display: {'PAUSED (REC still active if ON)' if ts.paused else 'LIVE'}")
+            if ts.is_playback:
+                ts.window_size = 0
+                ts.pan_to_end()
+                self._set_status("CSV Trend Zoom: ALL rows.")
+            else:
+                ts.paused = not ts.paused
+                self._set_status(f"Trend Display: {'PAUSED (REC still active if ON)' if ts.paused else 'LIVE'}")
             return False
         if key == "4":
             idx = (TREND_WINDOWS.index(ts.window_size) + 1) % len(TREND_WINDOWS) if ts.window_size in TREND_WINDOWS else 0
             ts.window_size = TREND_WINDOWS[idx]
-            self._set_status(f"Trend Window: {ts.window_size} samples")
+            ts.pan_view(0)
+            w_lbl = "ALL" if ts.window_size <= 0 else f"{ts.window_size} samples"
+            self._set_status(f"Trend Window: {w_lbl}")
             return False
         if key == "5":
             idx = (TREND_STYLES.index(ts.style) + 1) % len(TREND_STYLES) if ts.style in TREND_STYLES else 0
@@ -15121,18 +15523,35 @@ class ScannerTUI:
                 self._set_status("Enabled all trend channels.")
             return False
         if key == "9":
-            ts.clear_samples()
-            self.trend_ch_idx = 0
-            self._set_status("Cleared Trend buffer.")
+            if ts.is_playback and ts.source_csv_path:
+                self._open_trend_csv_file(ts.source_csv_path, from_mode=self.trend_origin)
+            else:
+                ts.clear_samples()
+                self.trend_ch_idx = 0
+                self._set_status("Cleared Trend buffer.")
             return False
 
         channels = ts.get_channels()
+        step_sm = max(1, (ts.window_size // 10) if ts.window_size > 0 else 10)
+        step_lg = max(5, (ts.window_size // 2) if ts.window_size > 0 else 50)
         if key == "UP":
             if self.trend_ch_idx > 0:
                 self.trend_ch_idx -= 1
         elif key == "DOWN":
             if channels and self.trend_ch_idx < len(channels) - 1:
                 self.trend_ch_idx += 1
+        elif key == "LEFT":
+            ts.pan_view(-step_sm)
+        elif key == "RIGHT":
+            ts.pan_view(+step_sm)
+        elif key == "PGUP":
+            ts.pan_view(-step_lg)
+        elif key == "PGDN":
+            ts.pan_view(+step_lg)
+        elif key == "HOME":
+            ts.pan_to_start()
+        elif key == "END":
+            ts.pan_to_end()
         return False
 
     def _mqtt_menu_items(self) -> List[Tuple[str, str, str]]:
@@ -16548,6 +16967,10 @@ class ScannerTUI:
             return self._build_ws_client_view(cols, rows)
         if self.mode == "trend":
             return self._build_trend_view(cols, rows)
+        if self.mode == "trend_csv_picker":
+            return self._build_trend_csv_picker(cols, rows)
+        if self.mode == "hw_menu":
+            return self._build_hw_menu(cols, rows)
         if self.mode == "ping_setup":
             return self._build_ping_setup(cols, rows)
         if self.mode == "ping":
@@ -19636,15 +20059,21 @@ class ScannerTUI:
         else:
             self.trend_ch_idx = 0
 
-        if ts.is_recording:
+        if ts.is_playback:
+            rec_lbl = f"{FG_CYAN}{BOLD}CSV FILE{RESET} {DIM}({ts.source_csv_path or '-'}){RESET}"
+            state_lbl = f"{FG_BRIGHT_CYAN}{BOLD}PLAYBACK{RESET}"
+        elif ts.is_recording:
             el = int(ts.record_elapsed_sec)
             mm, ss = divmod(el, 60)
             fname = os.path.basename(ts.record_filepath or "")
             rec_lbl = f"{FG_RED}{BOLD}● REC {mm:02d}:{ss:02d} ({ts.record_rows} rows -> {self.trend_record_dir}/{fname}){RESET}"
+            state_lbl = f"{FG_YELLOW}{BOLD}PAUSED{RESET}" if ts.paused else f"{FG_BRIGHT_GREEN}{BOLD}LIVE{RESET}"
         else:
             rec_lbl = f"{DIM}REC: OFF (folder: {self.trend_record_dir}/){RESET}"
+            state_lbl = f"{FG_YELLOW}{BOLD}PAUSED{RESET}" if ts.paused else f"{FG_BRIGHT_GREEN}{BOLD}LIVE{RESET}"
 
-        state_lbl = f"{FG_YELLOW}{BOLD}PAUSED{RESET}" if ts.paused else f"{FG_BRIGHT_GREEN}{BOLD}LIVE{RESET}"
+        win_lbl = "ALL" if ts.window_size <= 0 else str(ts.window_size)
+        pan_lbl = f"  {FG_YELLOW}Pan:-{ts.view_offset}{RESET}" if ts.view_offset > 0 else ""
         yscale_lbl = (
             f"[{ts.y_min_fixed:g}..{ts.y_max_fixed:g}]"
             if (ts.y_min_fixed is not None and ts.y_max_fixed is not None)
@@ -19659,7 +20088,7 @@ class ScannerTUI:
         header = [
             f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — {ts.title} {RESET}  {state_lbl}  {rec_lbl}",
             f"  {FG_CYAN}Style:{RESET} {BOLD}{ts.style.upper()}{RESET}  "
-            f"{FG_CYAN}Win:{RESET} {ts.window_size}  "
+            f"{FG_CYAN}Win:{RESET} {win_lbl}{pan_lbl}  "
             f"{FG_CYAN}Y-Scale:{RESET} {yscale_lbl}  "
             f"{FG_CYAN}Filter:{RESET} {filt_lbl}  "
             f"{FG_CYAN}Samples:{RESET} {ts.total_samples}{extra_mb}",
@@ -19683,18 +20112,30 @@ class ScannerTUI:
             )
         elif self.status_message and (time.monotonic() - self.status_ts) < 10.0:
             msg_line = f"{FG_BRIGHT_YELLOW}>> {self.status_message}{RESET}"
+        elif ts.is_playback:
+            msg_line = (
+                f"{DIM}←/→ hoặc PgUp/PgDn Cuộn thời gian  |  Home/End Đầu/Cuối  |  "
+                f"↑/↓ Chọn kênh + [Enter]/[7] Ẩn/Hiện  |  [4] Zoom  |  [5] Đổi Style{RESET}"
+            )
         else:
             msg_line = (
-                f"{DIM}↑/↓ Select Channel  |  [Enter]/[7] Toggle ON/OFF  |  "
-                f"[2] Start/Stop CSV Record -> {self.trend_record_dir}/  |  [1] Filter Channels{RESET}"
+                f"{DIM}↑/↓ Select Channel  |  ←/→ Pan  |  [Enter]/[7] Toggle ON/OFF  |  "
+                f"[2] Start/Stop CSV Record -> {self.trend_record_dir}/{RESET}"
             )
 
-        rec_btn = f"{FG_RED}{BOLD}[2]StopREC{RESET}" if ts.is_recording else f"{BOLD}[2]{RESET}StartREC"
+        if ts.is_playback:
+            btn2 = f"{BOLD}[2]{RESET}OpenCSV"
+            btn3 = f"{BOLD}[3]{RESET}FitALL"
+            btn9 = f"{BOLD}[9]{RESET}Reload"
+        else:
+            btn2 = f"{FG_RED}{BOLD}[2]StopREC{RESET}" if ts.is_recording else f"{BOLD}[2]{RESET}StartREC"
+            btn3 = f"{BOLD}[3]{RESET}{'Resume' if ts.paused else 'Pause'}"
+            btn9 = f"{BOLD}[9]{RESET}Clr"
         k8_lbl = f"{BOLD}[8]{RESET}Scale " if self.trend_source in ("modbus", "modbus_sim") else f"{BOLD}[8]{RESET}AllON "
         keys = (
-            f"{BOLD}[1]{RESET}ChFilter {rec_btn} {BOLD}[3]{RESET}{'Resume' if ts.paused else 'Pause'} "
+            f"{BOLD}[1]{RESET}ChFilter {btn2} {btn3} "
             f"{BOLD}[4]{RESET}Win {BOLD}[5]{RESET}Style {BOLD}[6]{RESET}YScale "
-            f"{BOLD}[7]{RESET}Toggle {k8_lbl}{BOLD}[9]{RESET}Clr {BOLD}[0]{RESET}Back"
+            f"{BOLD}[7]{RESET}Toggle {k8_lbl}{btn9} {BOLD}[0]{RESET}Back"
         )
         footer = [f"{DIM}{'-' * cols}{RESET}", msg_line, f"{BG_DARK}{FG_BRIGHT_WHITE} {keys}{RESET}"]
 
@@ -19716,7 +20157,7 @@ class ScannerTUI:
             start_i = max(0, self.trend_ch_idx - vis_slots + 1)
             for idx in range(start_i, min(len(channels), start_i + vis_slots)):
                 ch = channels[idx]
-                last_v, min_v, avg_v, max_v = ch.stats(ts.window_size)
+                last_v, min_v, avg_v, max_v = ch.stats(ts.window_size, ts.view_offset)
                 is_sel = idx == self.trend_ch_idx
                 marker = ">" if is_sel else " "
                 on_tag = "YES" if ch.enabled else "OFF"
@@ -19737,6 +20178,100 @@ class ScannerTUI:
         body = chart_lines[:chart_h] + [f"{DIM}{'-' * cols}{RESET}"] + legend_lines[:legend_h]
         return header + body + footer
 
+    def _build_hw_menu(self, cols: int, rows: int) -> List[str]:
+        items = self._hw_menu_items()
+        header = [
+            f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — Hardware & Network Interfaces {RESET}",
+            f"  {DIM}Chọn chức năng bằng phím số [1]..[2] hoặc ↑/↓ + Enter · [0] Quay về Menu chính{RESET}",
+            f"{DIM}{'-' * cols}{RESET}",
+        ]
+        body: List[str] = [
+            "",
+            f"  {BOLD}{FG_BRIGHT_CYAN}HARDWARE & INTERFACE INSPECTOR{RESET}",
+            "",
+        ]
+        for idx, (num, title, desc) in enumerate(items):
+            is_sel = idx == self.hw_menu_cursor
+            if num == "0":
+                body.append("")
+            row = f"  [{num}]  {title:<24}  {desc}"
+            if is_sel:
+                body.append(f"{REVERSE}{BOLD}{ansi_pad(row, cols)}{RESET}")
+            else:
+                body.append(f"  {FG_BRIGHT_CYAN}{BOLD}[{num}]{RESET}  {BOLD}{title:<24}{RESET}  {DIM}{desc}{RESET}")
+        footer = [
+            f"{DIM}{'-' * cols}{RESET}",
+            f"{BG_DARK}{FG_BRIGHT_WHITE} {BOLD}[1]{RESET}Network Cards  {BOLD}[2]{RESET}USB Ports  {BOLD}[0]{RESET}Back to Main Menu{RESET}",
+        ]
+        avail = max(4, rows - len(header) - len(footer))
+        while len(body) < avail:
+            body.append("")
+        return header + body[:avail] + footer
+
+    def _build_trend_csv_picker(self, cols: int, rows: int) -> List[str]:
+        files = self.trend_csv_files
+        if files:
+            self.trend_csv_idx = max(0, min(self.trend_csv_idx, len(files) - 1))
+        else:
+            self.trend_csv_idx = 0
+
+        header = [
+            f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — Trend CSV Viewer {RESET}  "
+            f"{FG_CYAN}Folder:{RESET} {BOLD}{os.path.abspath(self.trend_record_dir)}{RESET}",
+            f"  {FG_CYAN}Recorded CSV Files:{RESET} {BOLD}{len(files)}{RESET}  "
+            f"{DIM}(Hỗ trợ đọc mọi file CSV có cột số — dùng ←/→ để cuộn thời gian, [4] Zoom, [5] Style){RESET}",
+            f"{DIM}{'-' * cols}{RESET}",
+        ]
+
+        if self.trend_csv_prompt:
+            msg_line = (
+                f"{BG_DARK}{FG_BRIGHT_YELLOW} Enter CSV File Path: "
+                f"{self.trend_csv_prompt_buf}_  [Enter] Open | [Esc] Cancel {RESET}"
+            )
+        elif self.status_message and (time.monotonic() - self.status_ts) < 10.0:
+            msg_line = f"{FG_BRIGHT_YELLOW}>> {self.status_message}{RESET}"
+        else:
+            msg_line = (
+                f"{DIM}↑/↓ Chọn file trong {self.trend_record_dir}/  |  [Enter]/[1] Mở đồ thị Trend  |  "
+                f"[2] Nhập đường dẫn file CSV bất kỳ  |  [3] Làm mới{RESET}"
+            )
+
+        keys = (
+            f"{BOLD}[1]{RESET}Open Selected  {BOLD}[2]{RESET}Custom CSV Path  "
+            f"{BOLD}[3]{RESET}Refresh  {BOLD}[0]{RESET}Main Menu"
+        )
+        footer = [f"{DIM}{'-' * cols}{RESET}", msg_line, f"{BG_DARK}{FG_BRIGHT_WHITE} {keys}{RESET}"]
+        body_rows = max(6, rows - len(header) - len(footer))
+
+        lines: List[str] = [
+            f"{BOLD}{FG_CYAN}  {'#':<4} {'FILENAME':<44} {'SIZE':>10}  {'MODIFIED':<20}{RESET}"
+        ]
+        list_h = max(1, body_rows - 1)
+        if not files:
+            lines.append("")
+            lines.append(f"  {DIM}Chưa có file CSV nào trong thư mục '{self.trend_record_dir}/'.{RESET}")
+            lines.append(f"  {DIM}Hãy mở Live Trend ở bất kỳ giao thức nào và bấm [2] Start REC để ghi, hoặc bấm [2] để nhập đường dẫn file CSV có sẵn.{RESET}")
+        else:
+            if self.trend_csv_idx < self.trend_csv_scroll:
+                self.trend_csv_scroll = self.trend_csv_idx
+            elif self.trend_csv_idx >= self.trend_csv_scroll + list_h:
+                self.trend_csv_scroll = self.trend_csv_idx - list_h + 1
+
+            for off, item in enumerate(files[self.trend_csv_scroll : self.trend_csv_scroll + list_h]):
+                abs_i = self.trend_csv_scroll + off
+                is_sel = abs_i == self.trend_csv_idx
+                marker = ">" if is_sel else " "
+                sz = format_bytes(item["size_bytes"])
+                row = f"{marker}{abs_i + 1:<3} {item['name'][:44]:<44} {sz:>10}  {item['mtime_str']:<20}"
+                if is_sel:
+                    lines.append(f"{REVERSE}{BOLD}{ansi_pad(row, cols)}{RESET}")
+                else:
+                    lines.append(f" {FG_BRIGHT_WHITE}{row[1:]}{RESET}")
+
+        while len(lines) < body_rows:
+            lines.append("")
+        return header + lines[:body_rows] + footer
+
 # === cli.py ===
 """CLI entry point and non-interactive detailed output renderers for GBScanner."""
 
@@ -19746,6 +20281,7 @@ import sys
 import threading
 import time
 from typing import Any, Dict, List, Optional
+
 
 
 
@@ -19957,6 +20493,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ws-verify-tls", action="store_true", help="Verify wss:// TLS certificate for --ws-client")
     p.add_argument("--ws-send", default=None, help="Optional text message to send immediately upon --ws-client connect")
     p.add_argument("--ws-count", type=int, default=0, help="Number of RX frames to receive before exiting --ws-client (0 = continuous)")
+    p.add_argument("--trend-csv", metavar="FILE", help="Open and plot a recorded/exported CSV file in Trend Viewer")
+    p.add_argument("--trend-style", choices=list(TREND_STYLES), default="line", help="Chart style for --trend-csv (default: line)")
     p.add_argument("--mb-port", type=int, default=502, help="Modbus TCP port (default: 502)")
     p.add_argument("--mb-unit", type=int, default=1, help="Modbus Unit/Slave ID (default: 1)")
     p.add_argument(
@@ -21282,6 +21820,50 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.ws_client:
         return run_ws_client_cli(args)
+
+    if args.trend_csv:
+        try:
+            session = load_trend_from_csv(args.trend_csv)
+            session.style = args.trend_style
+        except (ValueError, OSError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+
+        use_cli_trend = args.cli or not (sys.stdin.isatty() and sys.stdout.isatty())
+        if use_cli_trend and not args.tui:
+            print()
+            print(f"=== {__app_name__} v{__version__} | {session.title} | Samples: {session.total_samples} ===")
+            print()
+            chart_lines = render_trend_chart(session, width=100, height=16)
+            for ln in chart_lines:
+                print(ln if sys.stdout.isatty() else strip_ansi(ln))
+            print()
+            print(f"{'CHANNEL':<30} {'LAST':>10} {'MIN':>10} {'AVG':>10} {'MAX':>10} {'PTS':>7}")
+            print("-" * 82)
+            for ch in session.get_channels():
+                lv, mn, av, mx = ch.stats(0)
+                print(
+                    f"{ch.name[:29]:<30} "
+                    f"{(f'{lv:.2f}' if lv is not None else '-'):>10} "
+                    f"{(f'{mn:.2f}' if mn is not None else '-'):>10} "
+                    f"{(f'{av:.2f}' if av is not None else '-'):>10} "
+                    f"{(f'{mx:.2f}' if mx is not None else '-'):>10} "
+                    f"{ch.sample_count:>7}"
+                )
+            return 0
+
+        tui = ScannerTUI(
+            initial_target=None,
+            initial_profile=args.profile,
+            timeout=args.timeout,
+            workers=args.workers,
+            do_snmp=args.snmp,
+            initial_trend_csv=args.trend_csv,
+        )
+        if tui.trend_session is not None:
+            tui.trend_session.style = args.trend_style
+        tui.run()
+        return 0
 
     if args.scan_ifaces:
         adapters = scan_network_interfaces(include_loopback=True, include_down=True)

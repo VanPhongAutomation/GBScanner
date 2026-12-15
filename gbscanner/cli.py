@@ -90,7 +90,8 @@ from .rest_api import (
 )
 from .scanner import IPScanner, export_csv, export_json, export_markdown
 from .targets import PORT_PRESETS, detect_local_interfaces, parse_ports_spec, parse_target_spec
-from .tui import ScannerTUI
+from .trend import TREND_STYLES, load_trend_from_csv, render_trend_chart
+from .tui import ScannerTUI, strip_ansi
 from .usb import export_usb_json, export_usb_markdown, scan_usb_ports
 from .websocket import (
     WS_REPLY_MODES,
@@ -307,6 +308,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ws-verify-tls", action="store_true", help="Verify wss:// TLS certificate for --ws-client")
     p.add_argument("--ws-send", default=None, help="Optional text message to send immediately upon --ws-client connect")
     p.add_argument("--ws-count", type=int, default=0, help="Number of RX frames to receive before exiting --ws-client (0 = continuous)")
+    p.add_argument("--trend-csv", metavar="FILE", help="Open and plot a recorded/exported CSV file in Trend Viewer")
+    p.add_argument("--trend-style", choices=list(TREND_STYLES), default="line", help="Chart style for --trend-csv (default: line)")
     p.add_argument("--mb-port", type=int, default=502, help="Modbus TCP port (default: 502)")
     p.add_argument("--mb-unit", type=int, default=1, help="Modbus Unit/Slave ID (default: 1)")
     p.add_argument(
@@ -1632,6 +1635,50 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.ws_client:
         return run_ws_client_cli(args)
+
+    if args.trend_csv:
+        try:
+            session = load_trend_from_csv(args.trend_csv)
+            session.style = args.trend_style
+        except (ValueError, OSError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+
+        use_cli_trend = args.cli or not (sys.stdin.isatty() and sys.stdout.isatty())
+        if use_cli_trend and not args.tui:
+            print()
+            print(f"=== {__app_name__} v{__version__} | {session.title} | Samples: {session.total_samples} ===")
+            print()
+            chart_lines = render_trend_chart(session, width=100, height=16)
+            for ln in chart_lines:
+                print(ln if sys.stdout.isatty() else strip_ansi(ln))
+            print()
+            print(f"{'CHANNEL':<30} {'LAST':>10} {'MIN':>10} {'AVG':>10} {'MAX':>10} {'PTS':>7}")
+            print("-" * 82)
+            for ch in session.get_channels():
+                lv, mn, av, mx = ch.stats(0)
+                print(
+                    f"{ch.name[:29]:<30} "
+                    f"{(f'{lv:.2f}' if lv is not None else '-'):>10} "
+                    f"{(f'{mn:.2f}' if mn is not None else '-'):>10} "
+                    f"{(f'{av:.2f}' if av is not None else '-'):>10} "
+                    f"{(f'{mx:.2f}' if mx is not None else '-'):>10} "
+                    f"{ch.sample_count:>7}"
+                )
+            return 0
+
+        tui = ScannerTUI(
+            initial_target=None,
+            initial_profile=args.profile,
+            timeout=args.timeout,
+            workers=args.workers,
+            do_snmp=args.snmp,
+            initial_trend_csv=args.trend_csv,
+        )
+        if tui.trend_session is not None:
+            tui.trend_session.style = args.trend_style
+        tui.run()
+        return 0
 
     if args.scan_ifaces:
         adapters = scan_network_interfaces(include_loopback=True, include_down=True)

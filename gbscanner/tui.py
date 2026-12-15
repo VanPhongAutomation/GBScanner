@@ -114,6 +114,8 @@ from .trend import (
     TREND_WINDOWS,
     TrendSession,
     extract_numeric_fields,
+    list_trend_csv_files,
+    load_trend_from_csv,
     render_trend_chart,
 )
 from .usb import export_usb_json, export_usb_markdown, scan_usb_ports
@@ -528,6 +530,7 @@ class ScannerTUI:
         timeout: float = 0.8,
         workers: int = 96,
         do_snmp: bool = False,
+        initial_trend_csv: Optional[str] = None,
     ) -> None:
         self.scanner = IPScanner()
         self.interfaces: List[NetworkInterface] = detect_local_interfaces()
@@ -854,6 +857,13 @@ class ScannerTUI:
         self.trend_last_sim_ts: float = 0.0
         self.trend_mb_mode_idx: int = 0
         self.trend_record_dir: str = DATARECORD_DIR
+        self.trend_csv_files: List[Dict[str, Any]] = []
+        self.trend_csv_idx: int = 0
+        self.trend_csv_scroll: int = 0
+        self.trend_csv_prompt: bool = False
+        self.trend_csv_prompt_buf: str = ""
+        self.trend_csv_origin: str = "home_menu"
+        self.hw_menu_cursor: int = 0
 
         # Modal / overlay states:
         # "home_menu", "modbus_menu", "main", "range_picker", "filter", "export", "help",
@@ -866,6 +876,8 @@ class ScannerTUI:
         self.recent_targets: List[str] = []
         if self.target_spec:
             self.recent_targets.append(self.target_spec)
+        if initial_trend_csv:
+            self._open_trend_csv_file(initial_trend_csv, from_mode="home_menu")
 
     def _set_status(self, msg: str) -> None:
         self.status_message = msg
@@ -1362,6 +1374,39 @@ class ScannerTUI:
             self.trend_session.title = title
         self.trend_origin = source
         self.mode = "trend"
+
+    def _open_trend_csv_picker(self, from_mode: str = "home_menu") -> None:
+        self.trend_csv_origin = from_mode
+        self.trend_csv_files = list_trend_csv_files(self.trend_record_dir)
+        self.trend_csv_idx = 0
+        self.trend_csv_scroll = 0
+        self.trend_csv_prompt = False
+        self.trend_csv_prompt_buf = ""
+        self.mode = "trend_csv_picker"
+        if self.trend_csv_files:
+            self._set_status(f"Found {len(self.trend_csv_files)} CSV file(s) in {self.trend_record_dir}/")
+        else:
+            self._set_status(f"No CSV files in {self.trend_record_dir}/. Press [2] to enter any CSV path.")
+
+    def _open_trend_csv_file(self, filepath: str, from_mode: str = "trend_csv_picker") -> bool:
+        try:
+            session = load_trend_from_csv(filepath)
+        except (ValueError, OSError) as exc:
+            self._set_status(f"CSV load error: {exc}")
+            return False
+        self._stop_trend_recording_if_active()
+        self.trend_session = session
+        self.trend_source = "csv"
+        self.trend_origin = from_mode
+        self.trend_ch_idx = 0
+        self.trend_prompt = None
+        self.trend_prompt_buf = ""
+        self.mode = "trend"
+        self._set_status(
+            f"Loaded CSV '{os.path.basename(filepath)}' ({session.total_samples} rows, "
+            f"{len(session.get_channels())} channels). Use ←/→ to pan, [4] to zoom."
+        )
+        return True
 
     def _feed_trend_ping_sample(self, sample: PingSample) -> None:
         ts = self.trend_session
@@ -3326,6 +3371,12 @@ class ScannerTUI:
         if self.mode == "trend":
             return self._handle_trend_key(key)
 
+        if self.mode == "trend_csv_picker":
+            return self._handle_trend_csv_picker_key(key)
+
+        if self.mode == "hw_menu":
+            return self._handle_hw_menu_key(key)
+
         if self.mode == "ping_setup":
             return self._handle_ping_setup_key(key)
 
@@ -3491,8 +3542,8 @@ class ScannerTUI:
             ("4", "MQTT Tools    ▸", "Sub-menu: [1] Broker Scan  [2] Client Sub/Pub  [3] Mini Broker"),
             ("5", "REST API      ▸", "Sub-menu: [1] REST Client (HTTP/HTTPS)  [2] Mock REST Server"),
             ("6", "WebSocket     ▸", "Sub-menu: [1] WebSocket Server Sim  [2] WebSocket Client"),
-            ("7", "Network Cards", "Kiểm tra trạng thái chi tiết các card mạng hiện tại"),
-            ("8", "USB Ports", "Quét cổng USB & thiết bị kết nối (COM / Serial / Hub)"),
+            ("7", "Trend CSV Viewer", "Đọc & xem lại đồ thị Trend từ file CSV (datarecord/ hoặc tùy chọn)"),
+            ("8", "Hardware & NICs ▸", "Sub-menu: [1] Network Cards  [2] USB Ports"),
             ("9", "Help / Guide", "Hướng dẫn sử dụng & danh sách chức năng"),
             ("0", "Exit", "Thoát GBScanner"),
         ]
@@ -3520,14 +3571,101 @@ class ScannerTUI:
             self.ws_menu_cursor = 0
             self.mode = "ws_menu"
         elif num == "7":
-            self._refresh_adapters()
-            self.mode = "interfaces"
+            self._open_trend_csv_picker("home_menu")
         elif num == "8":
-            self._refresh_usb()
-            self.mode = "usb"
+            self.hw_menu_cursor = 0
+            self.mode = "hw_menu"
         elif num == "9":
             self.help_origin = "home_menu"
             self.mode = "help"
+        return False
+
+    def _hw_menu_items(self) -> List[Tuple[str, str, str]]:
+        return [
+            ("1", "Network Cards", "Kiểm tra trạng thái chi tiết các card mạng hiện tại (IP, MAC, Speed, RX/TX)"),
+            ("2", "USB Ports", "Quét cổng USB & thiết bị kết nối (VID:PID, Driver, COM / ttyUSB)"),
+            ("0", "Back to Main Menu", "Quay về Menu chính"),
+        ]
+
+    def _activate_hw_menu_choice(self, num: str) -> bool:
+        if num == "0":
+            self.mode = "home_menu"
+        elif num == "1":
+            self._refresh_adapters()
+            self.mode = "interfaces"
+        elif num == "2":
+            self._refresh_usb()
+            self.mode = "usb"
+        return False
+
+    def _handle_hw_menu_key(self, key: str) -> bool:
+        items = self._hw_menu_items()
+        if key in ("0", "ESC"):
+            self.mode = "home_menu"
+            return False
+        if key in ("1", "2"):
+            return self._activate_hw_menu_choice(key)
+        if key == "UP":
+            self.hw_menu_cursor = (self.hw_menu_cursor - 1) % len(items)
+        elif key in ("DOWN", "TAB"):
+            self.hw_menu_cursor = (self.hw_menu_cursor + 1) % len(items)
+        elif key in ("ENTER", " "):
+            return self._activate_hw_menu_choice(items[self.hw_menu_cursor][0])
+        return False
+
+    def _handle_trend_csv_picker_key(self, key: str) -> bool:
+        if self.trend_csv_prompt:
+            if key == "ESC":
+                self.trend_csv_prompt = False
+                self.trend_csv_prompt_buf = ""
+                return False
+            if key == "ENTER":
+                raw = self.trend_csv_prompt_buf.strip()
+                self.trend_csv_prompt = False
+                self.trend_csv_prompt_buf = ""
+                if raw:
+                    self._open_trend_csv_file(raw, from_mode="trend_csv_picker")
+                return False
+            if key == "BACKSPACE":
+                self.trend_csv_prompt_buf = self.trend_csv_prompt_buf[:-1]
+                return False
+            if len(key) == 1 and key.isprintable():
+                self.trend_csv_prompt_buf += key
+            return False
+
+        if key in ("0", "ESC"):
+            self.mode = self.trend_csv_origin or "home_menu"
+            return False
+        if key in ("1", "ENTER"):
+            if self.trend_csv_files and 0 <= self.trend_csv_idx < len(self.trend_csv_files):
+                self._open_trend_csv_file(self.trend_csv_files[self.trend_csv_idx]["path"], from_mode="trend_csv_picker")
+            else:
+                self.trend_csv_prompt = True
+                self.trend_csv_prompt_buf = ""
+            return False
+        if key == "2":
+            self.trend_csv_prompt = True
+            self.trend_csv_prompt_buf = ""
+            return False
+        if key == "3":
+            self.trend_csv_files = list_trend_csv_files(self.trend_record_dir)
+            self.trend_csv_idx = 0
+            self.trend_csv_scroll = 0
+            self._set_status(f"Refreshed {self.trend_record_dir}/: {len(self.trend_csv_files)} CSV file(s).")
+            return False
+
+        n = len(self.trend_csv_files)
+        if key == "UP":
+            if self.trend_csv_idx > 0:
+                self.trend_csv_idx -= 1
+        elif key == "DOWN":
+            if n and self.trend_csv_idx < n - 1:
+                self.trend_csv_idx += 1
+        elif key == "PGUP":
+            self.trend_csv_idx = max(0, self.trend_csv_idx - 8)
+        elif key == "PGDN":
+            if n:
+                self.trend_csv_idx = min(n - 1, self.trend_csv_idx + 8)
         return False
 
     def _handle_home_menu_key(self, key: str) -> bool:
@@ -4213,7 +4351,9 @@ class ScannerTUI:
             self.trend_prompt_buf = ",".join(ts.channel_filter)
             return False
         if key == "2":
-            if ts.is_recording:
+            if ts.is_playback:
+                self._open_trend_csv_picker("home_menu")
+            elif ts.is_recording:
                 fp, rows = ts.stop_record()
                 self._set_status(f"Stopped REC ({rows} rows saved -> {fp})")
             else:
@@ -4224,13 +4364,20 @@ class ScannerTUI:
                     self._set_status(f"Record start failed: {exc}")
             return False
         if key == "3":
-            ts.paused = not ts.paused
-            self._set_status(f"Trend Display: {'PAUSED (REC still active if ON)' if ts.paused else 'LIVE'}")
+            if ts.is_playback:
+                ts.window_size = 0
+                ts.pan_to_end()
+                self._set_status("CSV Trend Zoom: ALL rows.")
+            else:
+                ts.paused = not ts.paused
+                self._set_status(f"Trend Display: {'PAUSED (REC still active if ON)' if ts.paused else 'LIVE'}")
             return False
         if key == "4":
             idx = (TREND_WINDOWS.index(ts.window_size) + 1) % len(TREND_WINDOWS) if ts.window_size in TREND_WINDOWS else 0
             ts.window_size = TREND_WINDOWS[idx]
-            self._set_status(f"Trend Window: {ts.window_size} samples")
+            ts.pan_view(0)
+            w_lbl = "ALL" if ts.window_size <= 0 else f"{ts.window_size} samples"
+            self._set_status(f"Trend Window: {w_lbl}")
             return False
         if key == "5":
             idx = (TREND_STYLES.index(ts.style) + 1) % len(TREND_STYLES) if ts.style in TREND_STYLES else 0
@@ -4267,18 +4414,35 @@ class ScannerTUI:
                 self._set_status("Enabled all trend channels.")
             return False
         if key == "9":
-            ts.clear_samples()
-            self.trend_ch_idx = 0
-            self._set_status("Cleared Trend buffer.")
+            if ts.is_playback and ts.source_csv_path:
+                self._open_trend_csv_file(ts.source_csv_path, from_mode=self.trend_origin)
+            else:
+                ts.clear_samples()
+                self.trend_ch_idx = 0
+                self._set_status("Cleared Trend buffer.")
             return False
 
         channels = ts.get_channels()
+        step_sm = max(1, (ts.window_size // 10) if ts.window_size > 0 else 10)
+        step_lg = max(5, (ts.window_size // 2) if ts.window_size > 0 else 50)
         if key == "UP":
             if self.trend_ch_idx > 0:
                 self.trend_ch_idx -= 1
         elif key == "DOWN":
             if channels and self.trend_ch_idx < len(channels) - 1:
                 self.trend_ch_idx += 1
+        elif key == "LEFT":
+            ts.pan_view(-step_sm)
+        elif key == "RIGHT":
+            ts.pan_view(+step_sm)
+        elif key == "PGUP":
+            ts.pan_view(-step_lg)
+        elif key == "PGDN":
+            ts.pan_view(+step_lg)
+        elif key == "HOME":
+            ts.pan_to_start()
+        elif key == "END":
+            ts.pan_to_end()
         return False
 
     def _mqtt_menu_items(self) -> List[Tuple[str, str, str]]:
@@ -5694,6 +5858,10 @@ class ScannerTUI:
             return self._build_ws_client_view(cols, rows)
         if self.mode == "trend":
             return self._build_trend_view(cols, rows)
+        if self.mode == "trend_csv_picker":
+            return self._build_trend_csv_picker(cols, rows)
+        if self.mode == "hw_menu":
+            return self._build_hw_menu(cols, rows)
         if self.mode == "ping_setup":
             return self._build_ping_setup(cols, rows)
         if self.mode == "ping":
@@ -8782,15 +8950,21 @@ class ScannerTUI:
         else:
             self.trend_ch_idx = 0
 
-        if ts.is_recording:
+        if ts.is_playback:
+            rec_lbl = f"{FG_CYAN}{BOLD}CSV FILE{RESET} {DIM}({ts.source_csv_path or '-'}){RESET}"
+            state_lbl = f"{FG_BRIGHT_CYAN}{BOLD}PLAYBACK{RESET}"
+        elif ts.is_recording:
             el = int(ts.record_elapsed_sec)
             mm, ss = divmod(el, 60)
             fname = os.path.basename(ts.record_filepath or "")
             rec_lbl = f"{FG_RED}{BOLD}● REC {mm:02d}:{ss:02d} ({ts.record_rows} rows -> {self.trend_record_dir}/{fname}){RESET}"
+            state_lbl = f"{FG_YELLOW}{BOLD}PAUSED{RESET}" if ts.paused else f"{FG_BRIGHT_GREEN}{BOLD}LIVE{RESET}"
         else:
             rec_lbl = f"{DIM}REC: OFF (folder: {self.trend_record_dir}/){RESET}"
+            state_lbl = f"{FG_YELLOW}{BOLD}PAUSED{RESET}" if ts.paused else f"{FG_BRIGHT_GREEN}{BOLD}LIVE{RESET}"
 
-        state_lbl = f"{FG_YELLOW}{BOLD}PAUSED{RESET}" if ts.paused else f"{FG_BRIGHT_GREEN}{BOLD}LIVE{RESET}"
+        win_lbl = "ALL" if ts.window_size <= 0 else str(ts.window_size)
+        pan_lbl = f"  {FG_YELLOW}Pan:-{ts.view_offset}{RESET}" if ts.view_offset > 0 else ""
         yscale_lbl = (
             f"[{ts.y_min_fixed:g}..{ts.y_max_fixed:g}]"
             if (ts.y_min_fixed is not None and ts.y_max_fixed is not None)
@@ -8805,7 +8979,7 @@ class ScannerTUI:
         header = [
             f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — {ts.title} {RESET}  {state_lbl}  {rec_lbl}",
             f"  {FG_CYAN}Style:{RESET} {BOLD}{ts.style.upper()}{RESET}  "
-            f"{FG_CYAN}Win:{RESET} {ts.window_size}  "
+            f"{FG_CYAN}Win:{RESET} {win_lbl}{pan_lbl}  "
             f"{FG_CYAN}Y-Scale:{RESET} {yscale_lbl}  "
             f"{FG_CYAN}Filter:{RESET} {filt_lbl}  "
             f"{FG_CYAN}Samples:{RESET} {ts.total_samples}{extra_mb}",
@@ -8829,18 +9003,30 @@ class ScannerTUI:
             )
         elif self.status_message and (time.monotonic() - self.status_ts) < 10.0:
             msg_line = f"{FG_BRIGHT_YELLOW}>> {self.status_message}{RESET}"
+        elif ts.is_playback:
+            msg_line = (
+                f"{DIM}←/→ hoặc PgUp/PgDn Cuộn thời gian  |  Home/End Đầu/Cuối  |  "
+                f"↑/↓ Chọn kênh + [Enter]/[7] Ẩn/Hiện  |  [4] Zoom  |  [5] Đổi Style{RESET}"
+            )
         else:
             msg_line = (
-                f"{DIM}↑/↓ Select Channel  |  [Enter]/[7] Toggle ON/OFF  |  "
-                f"[2] Start/Stop CSV Record -> {self.trend_record_dir}/  |  [1] Filter Channels{RESET}"
+                f"{DIM}↑/↓ Select Channel  |  ←/→ Pan  |  [Enter]/[7] Toggle ON/OFF  |  "
+                f"[2] Start/Stop CSV Record -> {self.trend_record_dir}/{RESET}"
             )
 
-        rec_btn = f"{FG_RED}{BOLD}[2]StopREC{RESET}" if ts.is_recording else f"{BOLD}[2]{RESET}StartREC"
+        if ts.is_playback:
+            btn2 = f"{BOLD}[2]{RESET}OpenCSV"
+            btn3 = f"{BOLD}[3]{RESET}FitALL"
+            btn9 = f"{BOLD}[9]{RESET}Reload"
+        else:
+            btn2 = f"{FG_RED}{BOLD}[2]StopREC{RESET}" if ts.is_recording else f"{BOLD}[2]{RESET}StartREC"
+            btn3 = f"{BOLD}[3]{RESET}{'Resume' if ts.paused else 'Pause'}"
+            btn9 = f"{BOLD}[9]{RESET}Clr"
         k8_lbl = f"{BOLD}[8]{RESET}Scale " if self.trend_source in ("modbus", "modbus_sim") else f"{BOLD}[8]{RESET}AllON "
         keys = (
-            f"{BOLD}[1]{RESET}ChFilter {rec_btn} {BOLD}[3]{RESET}{'Resume' if ts.paused else 'Pause'} "
+            f"{BOLD}[1]{RESET}ChFilter {btn2} {btn3} "
             f"{BOLD}[4]{RESET}Win {BOLD}[5]{RESET}Style {BOLD}[6]{RESET}YScale "
-            f"{BOLD}[7]{RESET}Toggle {k8_lbl}{BOLD}[9]{RESET}Clr {BOLD}[0]{RESET}Back"
+            f"{BOLD}[7]{RESET}Toggle {k8_lbl}{btn9} {BOLD}[0]{RESET}Back"
         )
         footer = [f"{DIM}{'-' * cols}{RESET}", msg_line, f"{BG_DARK}{FG_BRIGHT_WHITE} {keys}{RESET}"]
 
@@ -8862,7 +9048,7 @@ class ScannerTUI:
             start_i = max(0, self.trend_ch_idx - vis_slots + 1)
             for idx in range(start_i, min(len(channels), start_i + vis_slots)):
                 ch = channels[idx]
-                last_v, min_v, avg_v, max_v = ch.stats(ts.window_size)
+                last_v, min_v, avg_v, max_v = ch.stats(ts.window_size, ts.view_offset)
                 is_sel = idx == self.trend_ch_idx
                 marker = ">" if is_sel else " "
                 on_tag = "YES" if ch.enabled else "OFF"
@@ -8882,3 +9068,97 @@ class ScannerTUI:
 
         body = chart_lines[:chart_h] + [f"{DIM}{'-' * cols}{RESET}"] + legend_lines[:legend_h]
         return header + body + footer
+
+    def _build_hw_menu(self, cols: int, rows: int) -> List[str]:
+        items = self._hw_menu_items()
+        header = [
+            f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — Hardware & Network Interfaces {RESET}",
+            f"  {DIM}Chọn chức năng bằng phím số [1]..[2] hoặc ↑/↓ + Enter · [0] Quay về Menu chính{RESET}",
+            f"{DIM}{'-' * cols}{RESET}",
+        ]
+        body: List[str] = [
+            "",
+            f"  {BOLD}{FG_BRIGHT_CYAN}HARDWARE & INTERFACE INSPECTOR{RESET}",
+            "",
+        ]
+        for idx, (num, title, desc) in enumerate(items):
+            is_sel = idx == self.hw_menu_cursor
+            if num == "0":
+                body.append("")
+            row = f"  [{num}]  {title:<24}  {desc}"
+            if is_sel:
+                body.append(f"{REVERSE}{BOLD}{ansi_pad(row, cols)}{RESET}")
+            else:
+                body.append(f"  {FG_BRIGHT_CYAN}{BOLD}[{num}]{RESET}  {BOLD}{title:<24}{RESET}  {DIM}{desc}{RESET}")
+        footer = [
+            f"{DIM}{'-' * cols}{RESET}",
+            f"{BG_DARK}{FG_BRIGHT_WHITE} {BOLD}[1]{RESET}Network Cards  {BOLD}[2]{RESET}USB Ports  {BOLD}[0]{RESET}Back to Main Menu{RESET}",
+        ]
+        avail = max(4, rows - len(header) - len(footer))
+        while len(body) < avail:
+            body.append("")
+        return header + body[:avail] + footer
+
+    def _build_trend_csv_picker(self, cols: int, rows: int) -> List[str]:
+        files = self.trend_csv_files
+        if files:
+            self.trend_csv_idx = max(0, min(self.trend_csv_idx, len(files) - 1))
+        else:
+            self.trend_csv_idx = 0
+
+        header = [
+            f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — Trend CSV Viewer {RESET}  "
+            f"{FG_CYAN}Folder:{RESET} {BOLD}{os.path.abspath(self.trend_record_dir)}{RESET}",
+            f"  {FG_CYAN}Recorded CSV Files:{RESET} {BOLD}{len(files)}{RESET}  "
+            f"{DIM}(Hỗ trợ đọc mọi file CSV có cột số — dùng ←/→ để cuộn thời gian, [4] Zoom, [5] Style){RESET}",
+            f"{DIM}{'-' * cols}{RESET}",
+        ]
+
+        if self.trend_csv_prompt:
+            msg_line = (
+                f"{BG_DARK}{FG_BRIGHT_YELLOW} Enter CSV File Path: "
+                f"{self.trend_csv_prompt_buf}_  [Enter] Open | [Esc] Cancel {RESET}"
+            )
+        elif self.status_message and (time.monotonic() - self.status_ts) < 10.0:
+            msg_line = f"{FG_BRIGHT_YELLOW}>> {self.status_message}{RESET}"
+        else:
+            msg_line = (
+                f"{DIM}↑/↓ Chọn file trong {self.trend_record_dir}/  |  [Enter]/[1] Mở đồ thị Trend  |  "
+                f"[2] Nhập đường dẫn file CSV bất kỳ  |  [3] Làm mới{RESET}"
+            )
+
+        keys = (
+            f"{BOLD}[1]{RESET}Open Selected  {BOLD}[2]{RESET}Custom CSV Path  "
+            f"{BOLD}[3]{RESET}Refresh  {BOLD}[0]{RESET}Main Menu"
+        )
+        footer = [f"{DIM}{'-' * cols}{RESET}", msg_line, f"{BG_DARK}{FG_BRIGHT_WHITE} {keys}{RESET}"]
+        body_rows = max(6, rows - len(header) - len(footer))
+
+        lines: List[str] = [
+            f"{BOLD}{FG_CYAN}  {'#':<4} {'FILENAME':<44} {'SIZE':>10}  {'MODIFIED':<20}{RESET}"
+        ]
+        list_h = max(1, body_rows - 1)
+        if not files:
+            lines.append("")
+            lines.append(f"  {DIM}Chưa có file CSV nào trong thư mục '{self.trend_record_dir}/'.{RESET}")
+            lines.append(f"  {DIM}Hãy mở Live Trend ở bất kỳ giao thức nào và bấm [2] Start REC để ghi, hoặc bấm [2] để nhập đường dẫn file CSV có sẵn.{RESET}")
+        else:
+            if self.trend_csv_idx < self.trend_csv_scroll:
+                self.trend_csv_scroll = self.trend_csv_idx
+            elif self.trend_csv_idx >= self.trend_csv_scroll + list_h:
+                self.trend_csv_scroll = self.trend_csv_idx - list_h + 1
+
+            for off, item in enumerate(files[self.trend_csv_scroll : self.trend_csv_scroll + list_h]):
+                abs_i = self.trend_csv_scroll + off
+                is_sel = abs_i == self.trend_csv_idx
+                marker = ">" if is_sel else " "
+                sz = format_bytes(item["size_bytes"])
+                row = f"{marker}{abs_i + 1:<3} {item['name'][:44]:<44} {sz:>10}  {item['mtime_str']:<20}"
+                if is_sel:
+                    lines.append(f"{REVERSE}{BOLD}{ansi_pad(row, cols)}{RESET}")
+                else:
+                    lines.append(f" {FG_BRIGHT_WHITE}{row[1:]}{RESET}")
+
+        while len(lines) < body_rows:
+            lines.append("")
+        return header + lines[:body_rows] + footer

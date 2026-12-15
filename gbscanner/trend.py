@@ -25,7 +25,7 @@ TREND_COLORS: Tuple[str, ...] = (
     "\x1b[94m",  # Bright Blue
 )
 TREND_STYLES: Tuple[str, ...] = ("line", "area", "smooth", "braille")
-TREND_WINDOWS: Tuple[int, ...] = (60, 120, 240, 500, 1000)
+TREND_WINDOWS: Tuple[int, ...] = (60, 120, 240, 500, 1000, 0)  # 0 = ALL
 DATARECORD_DIR = "datarecord"
 
 _TR_AREA_BLOCKS: Tuple[str, ...] = (" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█")
@@ -161,17 +161,33 @@ class TrendChannel:
             return None
         return self.points[-1][1] - self.points[-2][1]
 
-    def stats(self, window: int = 0) -> Tuple[Optional[float], Optional[float], Optional[float], Optional[float]]:
+    def visible_slice(self, window: int = 0, offset: int = 0) -> Tuple[List[Tuple[float, float]], int, int, int]:
+        """Return (points_slice, start_idx, end_idx, total_len) for pan/zoom windowing."""
+        pts_all = list(self.points)
+        total = len(pts_all)
+        if total == 0:
+            return [], 0, 0, 0
+        if window <= 0 or total <= window:
+            return pts_all, 0, total, total
+        max_off = max(0, total - window)
+        eff_off = max(0, min(offset, max_off))
+        end_i = total - eff_off
+        start_i = max(0, end_i - window)
+        return pts_all[start_i:end_i], start_i, end_i, total
+
+    def stats(
+        self, window: int = 0, offset: int = 0
+    ) -> Tuple[Optional[float], Optional[float], Optional[float], Optional[float]]:
         """Return (last, min, avg, max) over the visible window (0 = all points)."""
-        if not self.points:
+        pts, _, _, _ = self.visible_slice(window=window, offset=offset)
+        if not pts:
             return None, None, None, None
-        pts = list(self.points)[-window:] if window > 0 else list(self.points)
         vals = [v for _, v in pts]
         return vals[-1], min(vals), sum(vals) / len(vals), max(vals)
 
 
 class TrendSession:
-    """Thread-safe multi-series live Trend buffer + real-time CSV recorder (datarecord/)."""
+    """Thread-safe multi-series live Trend buffer + real-time CSV recorder (datarecord/) + CSV playback."""
 
     def __init__(
         self,
@@ -180,16 +196,23 @@ class TrendSession:
         window_size: int = 120,
         style: str = "line",
         max_channels: int = 6,
+        max_points: int = 2000,
         record_dir: str = DATARECORD_DIR,
+        is_playback: bool = False,
+        source_csv_path: Optional[str] = None,
     ) -> None:
         self.protocol = protocol
         self.title = title
         self.window_size = window_size if window_size in TREND_WINDOWS else 120
         self.style = style if style in TREND_STYLES else "line"
         self.max_channels = max(1, max_channels)
+        self.max_points = max(200, max_points)
         self.record_dir = record_dir
+        self.is_playback = is_playback
+        self.source_csv_path = source_csv_path
 
         self.paused: bool = False
+        self.view_offset: int = 0
         self.y_min_fixed: Optional[float] = None
         self.y_max_fixed: Optional[float] = None
         self.channel_filter: List[str] = []
@@ -275,6 +298,37 @@ class TrendSession:
             self._channels.clear()
             self._channel_order.clear()
             self._total_samples = 0
+            self.view_offset = 0
+
+    def max_channel_samples(self) -> int:
+        with self._lock:
+            return max((ch.sample_count for ch in self._channels.values() if ch.enabled), default=0)
+
+    def pan_view(self, delta: int) -> int:
+        """Pan visible window left (delta < 0 -> older) or right (delta > 0 -> newer). Returns new offset."""
+        with self._lock:
+            total = self.max_channel_samples()
+            if self.window_size <= 0 or total <= self.window_size:
+                self.view_offset = 0
+                return 0
+            max_off = total - self.window_size
+            # Moving left into history increases offset from right edge
+            self.view_offset = max(0, min(max_off, self.view_offset - delta))
+            return self.view_offset
+
+    def pan_to_start(self) -> int:
+        with self._lock:
+            total = self.max_channel_samples()
+            if self.window_size <= 0 or total <= self.window_size:
+                self.view_offset = 0
+            else:
+                self.view_offset = total - self.window_size
+            return self.view_offset
+
+    def pan_to_end(self) -> int:
+        with self._lock:
+            self.view_offset = 0
+            return 0
 
     def toggle_channel(self, index: int) -> Optional[str]:
         with self._lock:
@@ -314,7 +368,7 @@ class TrendSession:
                     if len(self._channel_order) >= self.max_channels:
                         continue
                     color = TREND_COLORS[len(self._channel_order) % len(TREND_COLORS)]
-                    self._channels[name] = TrendChannel(name=name, color=color)
+                    self._channels[name] = TrendChannel(name=name, color=color, max_points=self.max_points)
                     self._channel_order.append(name)
                 filtered[name] = float(raw_val)
 
@@ -569,12 +623,15 @@ def render_trend_chart(session: TrendSession, width: int, height: int) -> List[s
     channels = [ch for ch in session.get_channels() if ch.enabled]
     win = session.window_size
 
-    # Collect visible data per channel
+    # Collect visible data per channel (respecting zoom window + pan offset)
     series_data: List[Tuple[TrendChannel, List[float], List[float]]] = []
     all_vals: List[float] = []
     max_len = 0
+    vis_start = 0
+    vis_end = 0
+    total_pts = 0
     for ch in channels:
-        pts = list(ch.points)[-win:]
+        pts, s_i, e_i, tot = ch.visible_slice(window=win, offset=session.view_offset)
         if pts:
             ts_list = [t for t, _ in pts]
             val_list = [v for _, v in pts]
@@ -582,6 +639,10 @@ def render_trend_chart(session: TrendSession, width: int, height: int) -> List[s
             all_vals.extend(val_list)
             if len(val_list) > max_len:
                 max_len = len(val_list)
+            if tot > total_pts:
+                total_pts = tot
+                vis_start = s_i
+                vis_end = e_i
 
     if session.y_min_fixed is not None and session.y_max_fixed is not None:
         y_min, y_max = session.y_min_fixed, session.y_max_fixed
@@ -723,19 +784,215 @@ def render_trend_chart(session: TrendSession, width: int, height: int) -> List[s
     # Bottom X-axis line
     lines.append(f"{TREND_DIM}{' ' * 8} └{'─' * plot_w}{TREND_RESET}")
 
-    # X-axis footer labels (time span or sample count)
-    left_lbl = f"-{max_len} pts" if max_len else f"-{win} pts"
-    mid_lbl = f"samples: {max_len}/{win}"
-    right_lbl = "now"
-    if series_data:
-        first_ts = min(ts[0] for _, ts, _ in series_data)
-        last_ts = max(ts[-1] for _, ts, _ in series_data)
-        span_s = max(0.0, last_ts - first_ts)
-        if span_s >= 1.0:
-            left_lbl = f"-{span_s:.0f}s"
+    # X-axis footer labels (time span or sample range)
+    win_lbl = "ALL" if win <= 0 else str(win)
+    if session.is_playback and total_pts > 0:
+        left_lbl = f"#{vis_start + 1}"
+        mid_lbl = f"rows {vis_start + 1}..{vis_end} / {total_pts} (win={win_lbl})"
+        right_lbl = f"#{vis_end}"
+        if series_data:
+            t0 = min(ts[0] for _, ts, _ in series_data)
+            t1 = max(ts[-1] for _, ts, _ in series_data)
+            if t1 > t0:
+                left_lbl = f"t={t0:.1f}s"
+                right_lbl = f"t={t1:.1f}s"
+    else:
+        left_lbl = f"-{max_len} pts" if max_len else f"-{win_lbl} pts"
+        mid_lbl = f"samples: {max_len}/{win_lbl}" if session.view_offset == 0 else f"rows {vis_start + 1}..{vis_end}/{total_pts}"
+        right_lbl = "now" if session.view_offset == 0 else f"-{session.view_offset} pts"
+        if series_data and session.view_offset == 0:
+            first_ts = min(ts[0] for _, ts, _ in series_data)
+            last_ts = max(ts[-1] for _, ts, _ in series_data)
+            span_s = max(0.0, last_ts - first_ts)
+            if span_s >= 1.0:
+                left_lbl = f"-{span_s:.0f}s"
 
     gap1 = max(1, (plot_w - len(left_lbl) - len(mid_lbl) - len(right_lbl)) // 2)
     gap2 = max(1, plot_w - len(left_lbl) - gap1 - len(mid_lbl) - len(right_lbl))
     x_row = (" " * y_label_w) + f"{TREND_DIM}{left_lbl}{' ' * gap1}{mid_lbl}{' ' * gap2}{right_lbl}{TREND_RESET}"
     lines.append(x_row)
     return lines
+
+
+_TR_CSV_SKIP_COLS = {
+    "timestamp",
+    "elapsed_sec",
+    "elapsed",
+    "time",
+    "date",
+    "datetime",
+    "seq",
+    "cycle",
+    "packet",
+    "index",
+    "id",
+}
+
+
+def _tr_parse_iso_ts(raw: str) -> Optional[float]:
+    s = (raw or "").strip()
+    if not s:
+        return None
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        return datetime.fromisoformat(s).timestamp()
+    except ValueError:
+        return None
+
+
+def list_trend_csv_files(record_dir: str = DATARECORD_DIR) -> List[Dict[str, Any]]:
+    """List recorded CSV files in `record_dir` sorted newest-first."""
+    target = (record_dir or DATARECORD_DIR).strip() or DATARECORD_DIR
+    if not os.path.isdir(target):
+        return []
+    items: List[Dict[str, Any]] = []
+    try:
+        for name in os.listdir(target):
+            if not name.lower().endswith(".csv"):
+                continue
+            full = os.path.join(target, name)
+            if not os.path.isfile(full):
+                continue
+            try:
+                st = os.stat(full)
+                mtime = st.st_mtime
+                size_b = st.st_size
+            except OSError:
+                continue
+            items.append(
+                {
+                    "name": name,
+                    "path": full,
+                    "size_bytes": size_b,
+                    "mtime": mtime,
+                    "mtime_str": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(mtime)),
+                }
+            )
+    except OSError:
+        return []
+    items.sort(key=lambda x: x["mtime"], reverse=True)
+    return items
+
+
+def load_trend_from_csv(filepath: str, max_channels: int = 12) -> TrendSession:
+    """
+    Load a recorded or exported CSV file into a playback TrendSession.
+    Auto-detects numeric data columns and time axis (`elapsed_sec` or ISO `timestamp`).
+    """
+    path = (filepath or "").strip().strip('"').strip("'")
+    if not path:
+        raise ValueError("CSV file path cannot be empty.")
+    if not os.path.isfile(path):
+        raise ValueError(f"CSV file not found: {path}")
+
+    with open(path, "r", encoding="utf-8-sig", newline="") as f:
+        reader = csv.reader(f)
+        rows = list(reader)
+
+    if len(rows) < 2:
+        raise ValueError("CSV file has no data rows to plot.")
+
+    raw_headers = [h.strip() for h in rows[0]]
+    headers: List[str] = []
+    seen_h: Dict[str, int] = {}
+    for idx, h in enumerate(raw_headers):
+        base = h or f"col_{idx + 1}"
+        cnt = seen_h.get(base, 0)
+        seen_h[base] = cnt + 1
+        headers.append(base if cnt == 0 else f"{base}_{cnt + 1}")
+
+    data_rows = [r for r in rows[1:] if any(c.strip() for c in r)]
+    if not data_rows:
+        raise ValueError("CSV file contains only empty rows.")
+
+    elapsed_idx: Optional[int] = None
+    ts_idx: Optional[int] = None
+    for idx, h in enumerate(headers):
+        hl = h.lower()
+        if elapsed_idx is None and hl in ("elapsed_sec", "elapsed", "elapsed_s"):
+            elapsed_idx = idx
+        elif ts_idx is None and hl in ("timestamp", "time", "datetime"):
+            ts_idx = idx
+
+    # Discover numeric columns (skipping pure time/index columns)
+    numeric_cols: List[Tuple[int, str]] = []
+    for idx, h in enumerate(headers):
+        if h.lower() in _TR_CSV_SKIP_COLS:
+            continue
+        has_num = False
+        for r in data_rows[:200]:
+            if idx >= len(r):
+                continue
+            cell = r[idx].strip()
+            if not cell or cell.lower() in ("true", "false", "nan", "inf", "-inf"):
+                continue
+            try:
+                val = float(cell)
+                if not math.isnan(val) and not math.isinf(val):
+                    has_num = True
+                    break
+            except ValueError:
+                continue
+        if has_num:
+            numeric_cols.append((idx, h))
+            if len(numeric_cols) >= max_channels:
+                break
+
+    if not numeric_cols:
+        raise ValueError("No numeric data columns found in CSV file.")
+
+    # Parse timestamps + numeric rows
+    base_ts: Optional[float] = None
+    parsed_rows: List[Tuple[float, str, Dict[str, float]]] = []
+    for r_idx, r in enumerate(data_rows):
+        t_val: Optional[float] = None
+        ts_raw = r[ts_idx].strip() if (ts_idx is not None and ts_idx < len(r)) else ""
+        if elapsed_idx is not None and elapsed_idx < len(r):
+            try:
+                t_val = float(r[elapsed_idx].strip())
+            except ValueError:
+                t_val = None
+        if t_val is None and ts_raw:
+            epoch = _tr_parse_iso_ts(ts_raw)
+            if epoch is not None:
+                if base_ts is None:
+                    base_ts = epoch
+                t_val = max(0.0, epoch - base_ts)
+        if t_val is None:
+            t_val = float(r_idx)
+
+        vals: Dict[str, float] = {}
+        for c_idx, c_name in numeric_cols:
+            if c_idx >= len(r):
+                continue
+            cell = r[c_idx].strip()
+            if not cell or cell.lower() in ("true", "false"):
+                continue
+            try:
+                v = float(cell)
+                if not math.isnan(v) and not math.isinf(v):
+                    vals[c_name] = v
+            except ValueError:
+                continue
+        if vals:
+            parsed_rows.append((t_val, ts_raw, vals))
+
+    if not parsed_rows:
+        raise ValueError("CSV file has no valid numeric sample rows.")
+
+    n_rows = len(parsed_rows)
+    init_win = 0 if n_rows <= 500 else 240
+    session = TrendSession(
+        protocol="csv",
+        title=f"CSV Trend: {os.path.basename(path)}",
+        window_size=init_win,
+        style="line",
+        max_channels=max(6, len(numeric_cols)),
+        max_points=max(2000, n_rows + 10),
+        is_playback=True,
+        source_csv_path=path,
+    )
+    for t_val, ts_raw, vals in parsed_rows:
+        session.add_sample(vals, timestamp_iso=ts_raw or None, mono_ts=t_val)
+    return session

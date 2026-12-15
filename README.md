@@ -84,8 +84,9 @@
   - **`AREA`**: Đồ thị miền tô đặc siêu mịn (`▁▂▃▄▅▆▇█`, 8 nấc/dòng) kiểu btop, tự xếp lớp độ sâu nhiều kênh.
   - **`SMOOTH`**: Đường cong nội suy Catmull-Rom Braille nét dày 2-dot liền mịn.
   - **`BRAILLE`**: Braille nét mảnh độ phân giải cao.
-  - Tự động co giãn lấp đầy chiều ngang ngay từ các mẫu đầu, chọn/lọc kênh (`[1]`), cửa sổ mẫu `60/120/240/500/1000` (`[4]`), trục Y Auto hoặc cố định `min,max` (`[6]`), Pause/Resume (`[3]`).
+  - Tự động co giãn lấp đầy chiều ngang ngay từ các mẫu đầu, chọn/lọc kênh (`[1]`), cửa sổ mẫu `60/120/240/500/1000/ALL` (`[4]`), trục Y Auto hoặc cố định `min,max` (`[6]`), Pause/Resume (`[3]`), và cuộn thời gian (`←/→`, `PgUp/PgDn`, `Home/End`).
 - **Ghi dữ liệu CSV (`[2] Start/Stop REC`)**: Bắt đầu và kết thúc ghi chuỗi dữ liệu thực tế ra file CSV (`trend_<protocol>_YYYYMMDD_HHMMSS.csv`) tự động lưu trong thư mục **`datarecord/`**.
+- **Đọc lại Trend từ file CSV (`[7] Trend CSV Viewer` hoặc `--trend-csv FILE`)**: Tự động liệt kê các file `.csv` trong thư mục `datarecord/` (hoặc mở bất kỳ file `.csv` nào có cột số), hỗ trợ Pan (`←/→`, `PgUp/PgDn`) & Zoom (`60..1000/ALL`) toàn bộ dữ liệu lịch sử.
 
 ### 10. Portable đa nền tảng & tối ưu Terminal Linux
 - Tối ưu đọc phím trên Linux/macOS bằng cấu hình `termios` non-canonical trực tiếp (`TCSANOW`, tắt `ICANON/ECHO/IEXTEN/ISIG/IXON`), tự phục hồi sau `SIGCONT`, hỗ trợ **Numpad** và đọc đa byte UTF-8, tách `stdin=DEVNULL` cho các tiến trình con — bấm số vào thẳng chức năng không cần nhấn Enter.
@@ -169,18 +170,23 @@ python3 gbscanner.py --ws-sim 0.0.0.0 --ws-port 8765 --ws-path /ws --ws-reply ec
 
 # Kết nối WebSocket Client tới ws:// hoặc wss:// server
 python3 gbscanner.py --ws-client ws://127.0.0.1:8765/ws --ws-send '{"cmd":"ping"}' --ws-count 3
+
+# Mở & vẽ lại đồ thị Trend từ file CSV đã ghi (TUI tương tác hoặc thêm --cli để in ra terminal)
+python3 gbscanner.py --trend-csv datarecord/trend_modbus_20261215_090000.csv
+python3 gbscanner.py --trend-csv datarecord/trend_modbus_20261215_090000.csv --cli --trend-style area
 ```
 
 ## Điều khiển bằng Menu số trong TUI (không cần phím chữ cái)
 
 | Phím | Chức năng |
 |---|---|
-| `1`..`9` ở **Main Menu** | `[1]` Network Scan · `[2]` Ping IP/Host · `[3]` Modbus Tools ▸ · `[4]` MQTT Tools ▸ · `[5]` REST API ▸ · `[6]` WebSocket ▸ · `[7]` Network Cards · `[8]` USB Ports · `[9]` Help |
+| `1`..`9` ở **Main Menu** | `[1]` Network Scan · `[2]` Ping IP/Host · `[3]` Modbus Tools ▸ · `[4]` MQTT Tools ▸ · `[5]` REST API ▸ · `[6]` WebSocket ▸ · `[7]` Trend CSV Viewer · `[8]` Hardware & NICs ▸ · `[9]` Help |
 | `1`..`3` ở **Modbus Sub-menu** | `[1]` Modbus Poller · `[2]` Modbus Slave Scan · `[3]` Modbus Slave Simulator |
 | `1`..`3` ở **MQTT Sub-menu** | `[1]` MQTT Broker Scan · `[2]` MQTT Client (Sub/Pub) · `[3]` Mini MQTT Broker Simulator |
 | `1`..`2` ở **REST API Sub-menu** | `[1]` REST API Client · `[2]` Mock REST Server |
 | `1`..`2` ở **WebSocket Sub-menu** | `[1]` WebSocket Server Simulator · `[2]` WebSocket Client |
-| `1`..`9` ở **Live Trend View** | `[1]` Lọc kênh · `[2]` Start/Stop Record CSV (`datarecord/`) · `[3]` Pause · `[4]` Window · `[5]` Style (`LINE/AREA/SMOOTH/BRAILLE`) · `[6]` Y-Scale · `[7]` Bật/tắt kênh · `[8]` Scale (Modbus)/All ON · `[9]` Clear |
+| `1`..`2` ở **Hardware Sub-menu** | `[1]` Network Cards · `[2]` USB Ports |
+| `1`..`9` ở **Live Trend / CSV View** | `[1]` Lọc kênh · `[2]` Start/Stop REC CSV (hoặc OpenCSV) · `[3]` Pause (hoặc FitALL) · `[4]` Window (`60..1000/ALL`) · `[5]` Style (`LINE/AREA/SMOOTH/BRAILLE`) · `[6]` Y-Scale · `[7]` Bật/tắt kênh · `[8]` Scale/All ON · `[9]` Clear/Reload · `←/→` Pan |
 | `1`..`9` ở các màn hình con | Chọn trực tiếp chức năng theo đúng số hiển thị trên thanh menu bên dưới |
 | `0` hoặc `Esc` | Quay lại menu trước (hoặc thoát ở Main Menu) |
 | `↑` / `↓`, `PgUp` / `PgDn` | Chọn mục trong danh sách & cuộn khung chi tiết |
