@@ -72,7 +72,23 @@
 - **WebSocket Client (`[6] → [2]` / `--ws-client`)**:
   - Kết nối tới bất kỳ WebSocket server `ws://` hoặc `wss://` nào, tùy chỉnh handshake headers và TLS verify, xem live RX/TX frames, gửi tin nhắn trực tiếp, gửi PING kiểm tra kết nối và xuất log `JSON / CSV / Markdown`.
 
-### 9. Portable đa nền tảng
+### 9. Biểu đồ Live Trend & Ghi dữ liệu CSV (`datarecord/`) cho mọi giao thức
+- Hỗ trợ hiển thị **đồ thị thời gian thực đa kênh (nhiều màu ANSI)** ngay trong TUI cho toàn bộ các giao thức:
+  - **Ping (`[5] Trend`)**: Vẽ live RTT (ms).
+  - **Modbus Poller (`[8] Trend`) & Modbus Slave Simulator (`[9] Trend`)**: Vẽ cùng lúc nhiều thanh ghi / coil (`HR`, `IR`, `CO`, `DI`), chuyển đổi giải mã `UINT16 / INT16` & hệ số scale (`×1`, `×0.1`, `×0.01`).
+  - **MQTT Client (`[7] Trend`) & Mini MQTT Broker (`[7] Trend`)**: Tự động trích xuất số thuần hoặc các trường số trong JSON theo từng topic (`topic::key`).
+  - **REST API Client (`[5] Trend`) & Mock REST Server (`[7] Trend`)**: Vẽ RTT & các trường số JSON trả về / gửi lên.
+  - **WebSocket Client (`[6] Trend`) & WebSocket Server Simulator (`[8] Trend`)**: Vẽ trực tiếp dữ liệu telemetry theo từng frame WebSocket.
+- **4 chế độ hiển thị mượt (`[5] Style`)**:
+  - **`LINE` (mặc định)**: Đường liền nét bo góc (`─ │ ╭ ╮ ╰ ╯`) nối kín không khe hở + lưới ngang mờ (`┄`).
+  - **`AREA`**: Đồ thị miền tô đặc siêu mịn (`▁▂▃▄▅▆▇█`, 8 nấc/dòng) kiểu btop, tự xếp lớp độ sâu nhiều kênh.
+  - **`SMOOTH`**: Đường cong nội suy Catmull-Rom Braille nét dày 2-dot liền mịn.
+  - **`BRAILLE`**: Braille nét mảnh độ phân giải cao.
+  - Tự động co giãn lấp đầy chiều ngang ngay từ các mẫu đầu, chọn/lọc kênh (`[1]`), cửa sổ mẫu `60/120/240/500/1000` (`[4]`), trục Y Auto hoặc cố định `min,max` (`[6]`), Pause/Resume (`[3]`).
+- **Ghi dữ liệu CSV (`[2] Start/Stop REC`)**: Bắt đầu và kết thúc ghi chuỗi dữ liệu thực tế ra file CSV (`trend_<protocol>_YYYYMMDD_HHMMSS.csv`) tự động lưu trong thư mục **`datarecord/`**.
+
+### 10. Portable đa nền tảng & tối ưu Terminal Linux
+- Tối ưu đọc phím trên Linux/macOS bằng cấu hình `termios` non-canonical trực tiếp (`TCSANOW`, tắt `ICANON/ECHO/IEXTEN/ISIG/IXON`), tự phục hồi sau `SIGCONT`, hỗ trợ **Numpad** và đọc đa byte UTF-8, tách `stdin=DEVNULL` cho các tiến trình con — bấm số vào thẳng chức năng không cần nhấn Enter.
 - Chạy trực tiếp trên **Windows**, **macOS**, **Linux** với Python 3.8+ mà **không cần `pip install`**.
 - Có sẵn script đóng gói thành **1 file duy nhất** (`dist/gbscanner.py` và `dist/gbscanner.pyz`) để copy mang đi bất kỳ đâu.
 
@@ -164,6 +180,7 @@ python3 gbscanner.py --ws-client ws://127.0.0.1:8765/ws --ws-send '{"cmd":"ping"
 | `1`..`3` ở **MQTT Sub-menu** | `[1]` MQTT Broker Scan · `[2]` MQTT Client (Sub/Pub) · `[3]` Mini MQTT Broker Simulator |
 | `1`..`2` ở **REST API Sub-menu** | `[1]` REST API Client · `[2]` Mock REST Server |
 | `1`..`2` ở **WebSocket Sub-menu** | `[1]` WebSocket Server Simulator · `[2]` WebSocket Client |
+| `1`..`9` ở **Live Trend View** | `[1]` Lọc kênh · `[2]` Start/Stop Record CSV (`datarecord/`) · `[3]` Pause · `[4]` Window · `[5]` Style (`LINE/AREA/SMOOTH/BRAILLE`) · `[6]` Y-Scale · `[7]` Bật/tắt kênh · `[8]` Scale (Modbus)/All ON · `[9]` Clear |
 | `1`..`9` ở các màn hình con | Chọn trực tiếp chức năng theo đúng số hiển thị trên thanh menu bên dưới |
 | `0` hoặc `Esc` | Quay lại menu trước (hoặc thoát ở Main Menu) |
 | `↑` / `↓`, `PgUp` / `PgDn` | Chọn mục trong danh sách & cuộn khung chi tiết |

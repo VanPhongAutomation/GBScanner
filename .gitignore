@@ -20,3 +20,6 @@ build/
 Thumbs.db
 *.swp
 *.swo
+
+# Recorded trend CSV files
+datarecord/

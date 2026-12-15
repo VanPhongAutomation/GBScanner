@@ -208,6 +208,7 @@ def ping_host(ip: str, timeout_sec: float = 0.8) -> Tuple[bool, Optional[float],
     try:
         proc = subprocess.run(
             cmd,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=proc_timeout,
@@ -407,6 +408,7 @@ def read_arp_table() -> Dict[str, str]:
         try:
             proc = subprocess.run(
                 ["ip", "-4", "neigh", "show"],
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=2.0,
@@ -428,6 +430,7 @@ def read_arp_table() -> Dict[str, str]:
         try:
             proc = subprocess.run(
                 ["arp", "-a"],
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=2.5,

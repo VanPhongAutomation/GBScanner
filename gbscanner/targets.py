@@ -191,6 +191,7 @@ def _run_cmd(args: List[str], timeout: float = 2.5) -> str:
     try:
         proc = subprocess.run(
             args,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=timeout,

@@ -1418,6 +1418,7 @@ def _run_cmd(args: List[str], timeout: float = 2.5) -> str:
     try:
         proc = subprocess.run(
             args,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -8562,6 +8563,748 @@ def export_ws_messages_markdown(messages: List[WsMessage], filepath: str, title:
     with open(filepath, "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
 
+# === trend.py ===
+"""Zero-dependency live Braille/ASCII multi-series Trend engine & CSV recorder for GBScanner."""
+
+
+import csv
+import json
+import math
+import os
+import re
+import threading
+import time
+from collections import deque
+from datetime import datetime, timezone
+from typing import Any, Deque, Dict, IO, List, Optional, Tuple
+
+TREND_RESET = "\x1b[0m"
+TREND_DIM = "\x1b[2m"
+TREND_GRID = "\x1b[90m"
+TREND_COLORS: Tuple[str, ...] = (
+    "\x1b[96m",  # Bright Cyan
+    "\x1b[92m",  # Bright Green
+    "\x1b[93m",  # Bright Yellow
+    "\x1b[95m",  # Bright Magenta
+    "\x1b[91m",  # Bright Red
+    "\x1b[94m",  # Bright Blue
+)
+TREND_STYLES: Tuple[str, ...] = ("line", "area", "smooth", "braille")
+TREND_WINDOWS: Tuple[int, ...] = (60, 120, 240, 500, 1000)
+DATARECORD_DIR = "datarecord"
+
+_TR_AREA_BLOCKS: Tuple[str, ...] = (" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█")
+
+# Braille dot bitmasks indexed by [sub_y (0..3)][sub_x (0..1)]
+_TR_BRAILLE_BITS: Tuple[Tuple[int, int], ...] = (
+    (0x01, 0x08),
+    (0x02, 0x10),
+    (0x04, 0x20),
+    (0x40, 0x80),
+)
+
+_TR_KV_NUM_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_.\-]{0,31})\s*[:=]\s*([-+]?\d+(?:\.\d+)?)")
+
+
+def _tr_utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _tr_fmt_num(val: float) -> str:
+    if abs(val) >= 10000:
+        return f"{val:.0f}"
+    if abs(val) >= 100:
+        return f"{val:.1f}"
+    if abs(val) >= 1:
+        return f"{val:.2f}"
+    return f"{val:.3f}"
+
+
+def _tr_flatten_json_numbers(obj: Any, prefix: str = "", depth: int = 0) -> List[Tuple[str, float]]:
+    out: List[Tuple[str, float]] = []
+    if depth > 2:
+        return out
+    if isinstance(obj, dict):
+        # Put non-sequence/sensor fields before metadata keys like seq/status
+        meta_keys = {"seq", "id", "index", "status", "status_code", "code"}
+        ordered_keys = [k for k in obj.keys() if str(k).lower() not in meta_keys] + [
+            k for k in obj.keys() if str(k).lower() in meta_keys
+        ]
+        for k in ordered_keys:
+            v = obj[k]
+            key_name = f"{prefix}.{k}" if prefix else str(k)
+            if isinstance(v, bool):
+                continue
+            if isinstance(v, (int, float)) and not math.isnan(v) and not math.isinf(v):
+                out.append((key_name, float(v)))
+            elif isinstance(v, dict):
+                out.extend(_tr_flatten_json_numbers(v, key_name, depth + 1))
+    elif isinstance(obj, list):
+        for idx, v in enumerate(obj[:8]):
+            if isinstance(v, bool):
+                continue
+            if isinstance(v, (int, float)) and not math.isnan(v) and not math.isinf(v):
+                out.append((f"{prefix}[{idx}]" if prefix else f"[{idx}]", float(v)))
+    return out
+
+
+def extract_numeric_fields(text: str, prefix: str = "", max_fields: int = 8) -> List[Tuple[str, float]]:
+    """
+    Extract numeric (channel_name, float_value) pairs from scalar text, JSON payload, or key=value text.
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return []
+
+    # 1. Plain numeric scalar (e.g. "24.5", "-10")
+    try:
+        val = float(raw)
+        if not math.isnan(val) and not math.isinf(val):
+            return [(prefix or "value", val)]
+    except ValueError:
+        pass
+
+    # 2. JSON object / array
+    if raw.startswith(("{", "[")):
+        try:
+            parsed = json.loads(raw)
+            items = _tr_flatten_json_numbers(parsed)
+            if items:
+                if prefix:
+                    return [(f"{prefix}::{k}", v) for k, v in items[:max_fields]]
+                return items[:max_fields]
+        except Exception:
+            pass
+
+    # 3. Inline key=value or key:value tokens (e.g. "temp=25.4 hum=60")
+    matches = _TR_KV_NUM_RE.findall(raw)
+    if matches:
+        res: List[Tuple[str, float]] = []
+        seen = set()
+        for k, v_s in matches:
+            if k in seen:
+                continue
+            seen.add(k)
+            try:
+                v = float(v_s)
+                if not math.isnan(v) and not math.isinf(v):
+                    name = f"{prefix}::{k}" if prefix else k
+                    res.append((name, v))
+            except ValueError:
+                pass
+            if len(res) >= max_fields:
+                break
+        if res:
+            return res
+
+    return []
+
+
+class TrendChannel:
+    """Single live numeric time-series channel."""
+
+    def __init__(self, name: str, color: str, max_points: int = 2000) -> None:
+        self.name = name
+        self.color = color
+        self.points: Deque[Tuple[float, float]] = deque(maxlen=max_points)
+        self.enabled: bool = True
+
+    def append(self, mono_ts: float, value: float) -> None:
+        self.points.append((mono_ts, value))
+
+    @property
+    def sample_count(self) -> int:
+        return len(self.points)
+
+    @property
+    def last_value(self) -> Optional[float]:
+        return self.points[-1][1] if self.points else None
+
+    @property
+    def delta(self) -> Optional[float]:
+        if len(self.points) < 2:
+            return None
+        return self.points[-1][1] - self.points[-2][1]
+
+    def stats(self, window: int = 0) -> Tuple[Optional[float], Optional[float], Optional[float], Optional[float]]:
+        """Return (last, min, avg, max) over the visible window (0 = all points)."""
+        if not self.points:
+            return None, None, None, None
+        pts = list(self.points)[-window:] if window > 0 else list(self.points)
+        vals = [v for _, v in pts]
+        return vals[-1], min(vals), sum(vals) / len(vals), max(vals)
+
+
+class TrendSession:
+    """Thread-safe multi-series live Trend buffer + real-time CSV recorder (datarecord/)."""
+
+    def __init__(
+        self,
+        protocol: str = "generic",
+        title: str = "Live Trend",
+        window_size: int = 120,
+        style: str = "line",
+        max_channels: int = 6,
+        record_dir: str = DATARECORD_DIR,
+    ) -> None:
+        self.protocol = protocol
+        self.title = title
+        self.window_size = window_size if window_size in TREND_WINDOWS else 120
+        self.style = style if style in TREND_STYLES else "line"
+        self.max_channels = max(1, max_channels)
+        self.record_dir = record_dir
+
+        self.paused: bool = False
+        self.y_min_fixed: Optional[float] = None
+        self.y_max_fixed: Optional[float] = None
+        self.channel_filter: List[str] = []
+        self.scale_factor: float = 1.0
+        self.modbus_signed: bool = False
+
+        self._lock = threading.RLock()
+        self._channels: Dict[str, TrendChannel] = {}
+        self._channel_order: List[str] = []
+        self._total_samples: int = 0
+
+        # CSV Recorder state
+        self._recording: bool = False
+        self._record_filepath: Optional[str] = None
+        self._record_file: Optional[IO[str]] = None
+        self._record_writer: Optional[Any] = None
+        self._record_started_mono: Optional[float] = None
+        self._record_cols: List[str] = []
+        self._record_rows: int = 0
+        self._record_cache: List[Tuple[str, float, Dict[str, float]]] = []
+
+    @property
+    def is_recording(self) -> bool:
+        with self._lock:
+            return self._recording
+
+    @property
+    def record_filepath(self) -> Optional[str]:
+        with self._lock:
+            return self._record_filepath
+
+    @property
+    def record_rows(self) -> int:
+        with self._lock:
+            return self._record_rows
+
+    @property
+    def record_elapsed_sec(self) -> float:
+        with self._lock:
+            if not self._recording or self._record_started_mono is None:
+                return 0.0
+            return max(0.0, time.monotonic() - self._record_started_mono)
+
+    @property
+    def total_samples(self) -> int:
+        with self._lock:
+            return self._total_samples
+
+    def get_channels(self) -> List[TrendChannel]:
+        with self._lock:
+            return [self._channels[n] for n in self._channel_order if n in self._channels]
+
+    def _matches_filter(self, name: str) -> bool:
+        if not self.channel_filter:
+            return True
+        low = name.lower()
+        for tok in self.channel_filter:
+            t = tok.lower()
+            if low == t or t in low:
+                return True
+            # Support short Modbus address matching: filter "0" matches "HR[0]" / "IR[0]" / "CO[0]" / "DI[0]"
+            if t.isdigit() and f"[{t}]" in low:
+                return True
+        return False
+
+    def set_channel_filter(self, spec: str) -> List[str]:
+        raw = (spec or "").strip()
+        with self._lock:
+            if not raw:
+                self.channel_filter = []
+                for ch in self._channels.values():
+                    ch.enabled = True
+                return []
+            tokens = [p.strip() for p in raw.replace(";", ",").split(",") if p.strip()]
+            self.channel_filter = tokens
+            # Keep matching existing channels enabled and hide non-matching ones
+            for name, ch in self._channels.items():
+                ch.enabled = self._matches_filter(name)
+            return list(tokens)
+
+    def clear_samples(self) -> None:
+        with self._lock:
+            self._channels.clear()
+            self._channel_order.clear()
+            self._total_samples = 0
+
+    def toggle_channel(self, index: int) -> Optional[str]:
+        with self._lock:
+            if 0 <= index < len(self._channel_order):
+                ch = self._channels[self._channel_order[index]]
+                ch.enabled = not ch.enabled
+                return ch.name
+            return None
+
+    def set_y_bounds(self, y_min: Optional[float], y_max: Optional[float]) -> None:
+        if y_min is not None and y_max is not None and y_min >= y_max:
+            raise ValueError("Y min must be strictly less than Y max.")
+        with self._lock:
+            self.y_min_fixed = y_min
+            self.y_max_fixed = y_max
+
+    def add_sample(
+        self,
+        values: Dict[str, float],
+        timestamp_iso: Optional[str] = None,
+        mono_ts: Optional[float] = None,
+    ) -> None:
+        """Ingest one timestamped sample dict ({channel_name: numeric_value})."""
+        if not values:
+            return
+        now_m = mono_ts if mono_ts is not None else time.monotonic()
+        ts_iso = timestamp_iso or _tr_utc_now_iso()
+
+        with self._lock:
+            filtered: Dict[str, float] = {}
+            for name, raw_val in values.items():
+                if not isinstance(raw_val, (int, float)) or math.isnan(raw_val) or math.isinf(raw_val):
+                    continue
+                if not self._matches_filter(name):
+                    continue
+                if name not in self._channels:
+                    if len(self._channel_order) >= self.max_channels:
+                        continue
+                    color = TREND_COLORS[len(self._channel_order) % len(TREND_COLORS)]
+                    self._channels[name] = TrendChannel(name=name, color=color)
+                    self._channel_order.append(name)
+                filtered[name] = float(raw_val)
+
+            if not filtered:
+                return
+
+            if not self.paused:
+                for name, val in filtered.items():
+                    self._channels[name].append(now_m, val)
+                self._total_samples += 1
+
+            # Always record to CSV when recording is active (even if visual display is paused)
+            if self._recording:
+                self._write_record_row(ts_iso, now_m, filtered)
+
+    def start_record(self, record_dir: Optional[str] = None, filename_prefix: Optional[str] = None) -> str:
+        """Start recording live trend samples into `<record_dir>/trend_<protocol>_YYYYMMDD_HHMMSS.csv`."""
+        with self._lock:
+            if self._recording and self._record_filepath:
+                return self._record_filepath
+
+            target_dir = (record_dir or self.record_dir or DATARECORD_DIR).strip() or DATARECORD_DIR
+            os.makedirs(target_dir, exist_ok=True)
+            prefix = re.sub(r"[^A-Za-z0-9_\-]+", "_", (filename_prefix or self.protocol or "trend").strip().lower())
+            stamp = time.strftime("%Y%m%d_%H%M%S")
+            base = os.path.join(target_dir, f"trend_{prefix}_{stamp}.csv")
+            filepath = base
+            suffix = 1
+            while os.path.exists(filepath):
+                filepath = os.path.join(target_dir, f"trend_{prefix}_{stamp}_{suffix}.csv")
+                suffix += 1
+
+            self._record_filepath = filepath
+            self._record_started_mono = time.monotonic()
+            self._record_rows = 0
+            self._record_cache = []
+            self._record_cols = [n for n in self._channel_order if self._channels[n].enabled]
+            self._record_file = open(filepath, "w", encoding="utf-8", newline="")
+            self._record_writer = csv.writer(self._record_file)
+            if self._record_cols:
+                self._record_writer.writerow(["timestamp", "elapsed_sec"] + self._record_cols)
+                self._record_file.flush()
+            self._recording = True
+            return filepath
+
+    def _rewrite_record_with_expanded_cols(self) -> None:
+        if not self._record_filepath:
+            return
+        if self._record_file is not None:
+            try:
+                self._record_file.close()
+            except OSError:
+                pass
+        f = open(self._record_filepath, "w", encoding="utf-8", newline="")
+        w = csv.writer(f)
+        w.writerow(["timestamp", "elapsed_sec"] + self._record_cols)
+        for ts_iso, elapsed, vals in self._record_cache:
+            row = [ts_iso, f"{elapsed:.3f}"] + [vals.get(c, "") for c in self._record_cols]
+            w.writerow(row)
+        f.flush()
+        self._record_file = f
+        self._record_writer = w
+
+    def _write_record_row(self, ts_iso: str, now_m: float, values: Dict[str, float]) -> None:
+        if not self._recording or self._record_file is None or self._record_writer is None:
+            return
+        elapsed = max(0.0, now_m - (self._record_started_mono or now_m))
+        active_vals = {
+            k: v for k, v in values.items() if k in self._channels and self._channels[k].enabled
+        }
+        if not active_vals:
+            return
+
+        new_cols = [k for k in active_vals.keys() if k not in self._record_cols]
+        self._record_cache.append((ts_iso, elapsed, dict(active_vals)))
+        self._record_rows += 1
+
+        if new_cols:
+            was_empty = len(self._record_cols) == 0
+            self._record_cols.extend(new_cols)
+            if was_empty and self._record_rows == 1:
+                self._record_writer.writerow(["timestamp", "elapsed_sec"] + self._record_cols)
+                row = [ts_iso, f"{elapsed:.3f}"] + [active_vals.get(c, "") for c in self._record_cols]
+                self._record_writer.writerow(row)
+                self._record_file.flush()
+            else:
+                self._rewrite_record_with_expanded_cols()
+        else:
+            row = [ts_iso, f"{elapsed:.3f}"] + [active_vals.get(c, "") for c in self._record_cols]
+            self._record_writer.writerow(row)
+            self._record_file.flush()
+
+    def stop_record(self) -> Tuple[Optional[str], int]:
+        """Stop recording and finalize the CSV file. Returns (filepath, row_count)."""
+        with self._lock:
+            if not self._recording:
+                return self._record_filepath, self._record_rows
+            fp = self._record_filepath
+            rows = self._record_rows
+            if self._record_file is not None:
+                try:
+                    # Write header even if 0 rows so the file is valid CSV
+                    if rows == 0 and not self._record_cols:
+                        self._record_writer.writerow(["timestamp", "elapsed_sec"])
+                    self._record_file.flush()
+                    self._record_file.close()
+                except OSError:
+                    pass
+            self._record_file = None
+            self._record_writer = None
+            self._recording = False
+            self._record_cache.clear()
+            return fp, rows
+
+
+def _tr_resample_linear(vals: List[float], target_len: int) -> List[float]:
+    """Resample series to exact `target_len` columns via linear interpolation (fills full plot width smoothly)."""
+    n = len(vals)
+    if n == 0 or target_len <= 0:
+        return []
+    if n == 1:
+        return [vals[0]] * target_len
+    if target_len == 1:
+        return [vals[-1]]
+    out: List[float] = []
+    scale = (n - 1) / float(target_len - 1)
+    for x in range(target_len):
+        pos = x * scale
+        i0 = int(pos)
+        i1 = min(n - 1, i0 + 1)
+        frac = pos - i0
+        out.append(vals[i0] + (vals[i1] - vals[i0]) * frac)
+    return out
+
+
+def _tr_resample_catmull_rom(vals: List[float], target_len: int) -> List[float]:
+    """Smooth Catmull-Rom cubic spline interpolation across `target_len` sub-pixels."""
+    n = len(vals)
+    if n <= 2 or target_len <= 1:
+        return _tr_resample_linear(vals, target_len)
+    out: List[float] = []
+    scale = (n - 1) / float(target_len - 1)
+    for x in range(target_len):
+        pos = x * scale
+        i1 = min(n - 2, int(pos))
+        t = pos - i1
+        p0 = vals[max(0, i1 - 1)]
+        p1 = vals[i1]
+        p2 = vals[min(n - 1, i1 + 1)]
+        p3 = vals[min(n - 1, i1 + 2)]
+        t2 = t * t
+        t3 = t2 * t
+        v = 0.5 * (
+            (2.0 * p1)
+            + (-p0 + p2) * t
+            + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+            + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3
+        )
+        # Clamp overshoot strictly to local neighbors so spikes never distort axes
+        lo, hi = (p1, p2) if p1 <= p2 else (p2, p1)
+        v = max(lo, min(hi, v))
+        out.append(v)
+    return out
+
+
+def _tr_draw_line_braille(
+    bits: List[List[int]],
+    colors: List[List[str]],
+    x0: int,
+    y0: int,
+    x1: int,
+    y1: int,
+    color: str,
+    px_w: int,
+    px_h: int,
+    thick: bool = False,
+) -> None:
+    """Draw a continuous Bresenham line onto a 2x4 Braille sub-pixel grid (optionally 2-dot bold)."""
+    dx = abs(x1 - x0)
+    dy = -abs(y1 - y0)
+    sx = 1 if x0 < x1 else -1
+    sy = 1 if y0 < y1 else -1
+    err = dx + dy
+    cx, cy = x0, y0
+    while True:
+        if 0 <= cx < px_w and 0 <= cy < px_h:
+            bits[cy // 4][cx // 2] |= _TR_BRAILLE_BITS[cy % 4][cx % 2]
+            colors[cy // 4][cx // 2] = color
+            if thick:
+                ny = cy + 1 if (cy + 1) < px_h else max(0, cy - 1)
+                bits[ny // 4][cx // 2] |= _TR_BRAILLE_BITS[ny % 4][cx % 2]
+                colors[ny // 4][cx // 2] = color
+        if cx == x1 and cy == y1:
+            break
+        e2 = 2 * err
+        if e2 >= dy:
+            err += dy
+            cx += sx
+        if e2 <= dx:
+            err += dx
+            cy += sy
+
+
+def _tr_compose_plot_rows(
+    chars: List[List[str]],
+    colors: List[List[str]],
+    tick_rows: set,
+    plot_w: int,
+    plot_h: int,
+) -> List[str]:
+    """Flatten char+color 2D canvas into ANSI strings with subtle horizontal gridlines on tick rows."""
+    plot_rows: List[str] = []
+    for ry in range(plot_h):
+        is_grid = ry in tick_rows
+        row_parts: List[str] = []
+        cur_col = ""
+        for rx in range(plot_w):
+            c = chars[ry][rx]
+            col = colors[ry][rx]
+            if c == " ":
+                if is_grid:
+                    if cur_col != TREND_GRID:
+                        row_parts.append(TREND_GRID)
+                        cur_col = TREND_GRID
+                    row_parts.append("┄")
+                else:
+                    if cur_col:
+                        row_parts.append(TREND_RESET)
+                        cur_col = ""
+                    row_parts.append(" ")
+            else:
+                if col != cur_col:
+                    row_parts.append(col)
+                    cur_col = col
+                row_parts.append(c)
+        if cur_col:
+            row_parts.append(TREND_RESET)
+        plot_rows.append("".join(row_parts))
+    return plot_rows
+
+
+def render_trend_chart(session: TrendSession, width: int, height: int) -> List[str]:
+    """
+    Render a smooth multi-series chart ('line', 'area', 'smooth', or 'braille') sized to `width` x `height`.
+    """
+    width = max(36, width)
+    height = max(6, height)
+    y_label_w = 10  # e.g. " 100.00 ┤"
+    plot_w = max(12, width - y_label_w)
+    plot_h = max(4, height - 2)  # bottom axis + x-label row
+
+    channels = [ch for ch in session.get_channels() if ch.enabled]
+    win = session.window_size
+
+    # Collect visible data per channel
+    series_data: List[Tuple[TrendChannel, List[float], List[float]]] = []
+    all_vals: List[float] = []
+    max_len = 0
+    for ch in channels:
+        pts = list(ch.points)[-win:]
+        if pts:
+            ts_list = [t for t, _ in pts]
+            val_list = [v for _, v in pts]
+            series_data.append((ch, ts_list, val_list))
+            all_vals.extend(val_list)
+            if len(val_list) > max_len:
+                max_len = len(val_list)
+
+    if session.y_min_fixed is not None and session.y_max_fixed is not None:
+        y_min, y_max = session.y_min_fixed, session.y_max_fixed
+    elif all_vals:
+        y_min, y_max = min(all_vals), max(all_vals)
+        if abs(y_max - y_min) < 1e-9:
+            pad = max(1.0, abs(y_min) * 0.1)
+            y_min -= pad
+            y_max += pad
+        else:
+            pad = (y_max - y_min) * 0.08
+            y_min -= pad
+            y_max += pad
+    else:
+        y_min, y_max = 0.0, 100.0
+
+    y_span = max(1e-9, y_max - y_min)
+
+    # Determine Y-axis tick rows upfront so faint horizontal gridlines align with labels
+    tick_rows = {0, plot_h - 1}
+    if plot_h >= 6:
+        tick_rows.add(plot_h // 2)
+    if plot_h >= 10:
+        tick_rows.add(plot_h // 4)
+        tick_rows.add((plot_h * 3) // 4)
+
+    style = session.style if session.style in TREND_STYLES else "line"
+
+    if style == "line":
+        # Continuous rounded box-drawing line chart (─ │ ╭ ╮ ╰ ╯)
+        chars: List[List[str]] = [[" "] * plot_w for _ in range(plot_h)]
+        colors: List[List[str]] = [[""] * plot_w for _ in range(plot_h)]
+
+        # Draw in reverse so Channel #1 always renders cleanly on top on overlaps
+        for ch, _ts_list, vals in reversed(series_data):
+            sampled = _tr_resample_linear(vals, plot_w)
+            rows_y = [
+                int(round((1.0 - max(0.0, min(1.0, (v - y_min) / y_span))) * (plot_h - 1)))
+                for v in sampled
+            ]
+            for x in range(plot_w):
+                y = rows_y[x]
+                y_next = rows_y[x + 1] if (x + 1) < plot_w else y
+                if y == y_next:
+                    chars[y][x] = "─"
+                    colors[y][x] = ch.color
+                elif y_next < y:
+                    # Going UP
+                    chars[y][x] = "╯"
+                    colors[y][x] = ch.color
+                    for ry in range(y_next + 1, y):
+                        chars[ry][x] = "│"
+                        colors[ry][x] = ch.color
+                    chars[y_next][x] = "╭"
+                    colors[y_next][x] = ch.color
+                else:
+                    # Going DOWN
+                    chars[y][x] = "╮"
+                    colors[y][x] = ch.color
+                    for ry in range(y + 1, y_next):
+                        chars[ry][x] = "│"
+                        colors[ry][x] = ch.color
+                    chars[y_next][x] = "╰"
+                    colors[y_next][x] = ch.color
+
+        plot_rows = _tr_compose_plot_rows(chars, colors, tick_rows, plot_w, plot_h)
+
+    elif style == "area":
+        # High-resolution 8-sublevel filled block area chart (▁▂▃▄▅▆▇█), depth-sorted per column
+        chars = [[" "] * plot_w for _ in range(plot_h)]
+        colors = [[""] * plot_w for _ in range(plot_h)]
+        total_sub = plot_h * 8
+
+        col_heights: List[List[Tuple[int, str]]] = [[] for _ in range(plot_w)]
+        for ch, _ts_list, vals in series_data:
+            sampled = _tr_resample_linear(vals, plot_w)
+            for x, v in enumerate(sampled):
+                fy = max(0.0, min(1.0, (v - y_min) / y_span))
+                sub_h = int(round(fy * total_sub))
+                if sub_h == 0 and fy > 0.0:
+                    sub_h = 1
+                col_heights[x].append((sub_h, ch.color))
+
+        for x in range(plot_w):
+            # Paint tallest series first, shorter series on top so all channels remain visible
+            layers = sorted(col_heights[x], key=lambda item: item[0], reverse=True)
+            for sub_h, col in layers:
+                if sub_h <= 0:
+                    continue
+                for ry in range(plot_h - 1, -1, -1):
+                    row_from_bottom = (plot_h - 1) - ry
+                    rem = sub_h - row_from_bottom * 8
+                    if rem <= 0:
+                        break
+                    chars[ry][x] = "█" if rem >= 8 else _TR_AREA_BLOCKS[rem]
+                    colors[ry][x] = col
+
+        plot_rows = _tr_compose_plot_rows(chars, colors, tick_rows, plot_w, plot_h)
+
+    else:
+        # 'smooth' (Catmull-Rom 2-dot bold Braille) or 'braille' (classic 1-dot crisp Braille)
+        is_smooth = style == "smooth"
+        px_w = plot_w * 2
+        px_h = plot_h * 4
+        bits: List[List[int]] = [[0] * plot_w for _ in range(plot_h)]
+        b_colors: List[List[str]] = [[""] * plot_w for _ in range(plot_h)]
+
+        for ch, _ts_list, vals in reversed(series_data):
+            if not vals:
+                continue
+            sampled = _tr_resample_catmull_rom(vals, px_w) if is_smooth else _tr_resample_linear(vals, px_w)
+            prev_x = 0
+            prev_y = int(round((1.0 - max(0.0, min(1.0, (sampled[0] - y_min) / y_span))) * (px_h - 1)))
+            _tr_draw_line_braille(bits, b_colors, prev_x, prev_y, prev_x, prev_y, ch.color, px_w, px_h, thick=is_smooth)
+            for px in range(1, len(sampled)):
+                fy = max(0.0, min(1.0, (sampled[px] - y_min) / y_span))
+                py = int(round((1.0 - fy) * (px_h - 1)))
+                _tr_draw_line_braille(bits, b_colors, prev_x, prev_y, px, py, ch.color, px_w, px_h, thick=is_smooth)
+                prev_x, prev_y = px, py
+
+        chars = [
+            [chr(0x2800 | bits[ry][rx]) if bits[ry][rx] else " " for rx in range(plot_w)]
+            for ry in range(plot_h)
+        ]
+        plot_rows = _tr_compose_plot_rows(chars, b_colors, tick_rows, plot_w, plot_h)
+
+    # Build Y-axis ticks + combine with plot rows
+    lines: List[str] = []
+    for ry in range(plot_h):
+        if ry in tick_rows:
+            frac = 1.0 - (ry / max(1, plot_h - 1))
+            y_val = y_min + frac * y_span
+            lbl = _tr_fmt_num(y_val)[:8].rjust(8)
+            axis = f"{TREND_DIM}{lbl} ┤{TREND_RESET}"
+        else:
+            axis = f"{TREND_DIM}{' ' * 8} │{TREND_RESET}"
+        lines.append(axis + plot_rows[ry])
+
+    # Bottom X-axis line
+    lines.append(f"{TREND_DIM}{' ' * 8} └{'─' * plot_w}{TREND_RESET}")
+
+    # X-axis footer labels (time span or sample count)
+    left_lbl = f"-{max_len} pts" if max_len else f"-{win} pts"
+    mid_lbl = f"samples: {max_len}/{win}"
+    right_lbl = "now"
+    if series_data:
+        first_ts = min(ts[0] for _, ts, _ in series_data)
+        last_ts = max(ts[-1] for _, ts, _ in series_data)
+        span_s = max(0.0, last_ts - first_ts)
+        if span_s >= 1.0:
+            left_lbl = f"-{span_s:.0f}s"
+
+    gap1 = max(1, (plot_w - len(left_lbl) - len(mid_lbl) - len(right_lbl)) // 2)
+    gap2 = max(1, plot_w - len(left_lbl) - gap1 - len(mid_lbl) - len(right_lbl))
+    x_row = (" " * y_label_w) + f"{TREND_DIM}{left_lbl}{' ' * gap1}{mid_lbl}{' ' * gap2}{right_lbl}{TREND_RESET}"
+    lines.append(x_row)
+    return lines
+
 # === probes.py ===
 """Zero-dependency network probes: Ping, ARP, rDNS, NBNS, mDNS, SSDP/UPnP, SNMP, TCP & HTTP/TLS."""
 
@@ -8771,6 +9514,7 @@ def ping_host(ip: str, timeout_sec: float = 0.8) -> Tuple[bool, Optional[float],
     try:
         proc = subprocess.run(
             cmd,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=proc_timeout,
@@ -8970,6 +9714,7 @@ def read_arp_table() -> Dict[str, str]:
         try:
             proc = subprocess.run(
                 ["ip", "-4", "neigh", "show"],
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=2.0,
@@ -8991,6 +9736,7 @@ def read_arp_table() -> Dict[str, str]:
         try:
             proc = subprocess.run(
                 ["arp", "-a"],
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=2.5,
@@ -10305,25 +11051,140 @@ def ansi_pad(text: str, width: int) -> str:
     return t + (" " * pad)
 
 
+_POSIX_ESCAPE_MAP: Dict[str, str] = {
+    "[A": "UP",
+    "OA": "UP",
+    "[B": "DOWN",
+    "OB": "DOWN",
+    "[C": "RIGHT",
+    "OC": "RIGHT",
+    "[D": "LEFT",
+    "OD": "LEFT",
+    "[5~": "PGUP",
+    "[6~": "PGDN",
+    "[H": "HOME",
+    "OH": "HOME",
+    "[1~": "HOME",
+    "[7~": "HOME",
+    "[F": "END",
+    "OF": "END",
+    "[4~": "END",
+    "[8~": "END",
+    "OP": "F1",
+    "[11~": "F1",
+    "OQ": "F2",
+    "[12~": "F2",
+    "OR": "F3",
+    "[13~": "F3",
+    # Application Keypad (Numpad) sequences on Linux terminals / SSH / PuTTY
+    "Op": "0",
+    "Oq": "1",
+    "Or": "2",
+    "Os": "3",
+    "Ot": "4",
+    "Ou": "5",
+    "Ov": "6",
+    "Ow": "7",
+    "Ox": "8",
+    "Oy": "9",
+    "OM": "ENTER",
+    "On": ".",
+    "Ok": "+",
+    "Om": "-",
+    "Oj": "*",
+    "Oo": "/",
+}
+
+
+def _decode_posix_escape_seq(seq: str) -> str:
+    """Decode a POSIX ANSI/VT100 escape payload (bytes after ESC) into a normalized key."""
+    if not seq:
+        return "ESC"
+    if seq in _POSIX_ESCAPE_MAP:
+        return _POSIX_ESCAPE_MAP[seq]
+    for prefix, mapped in _POSIX_ESCAPE_MAP.items():
+        if seq.startswith(prefix):
+            return mapped
+    return "ESC"
+
+
 class TerminalIO:
     """Cross-platform raw terminal input and VT100 output handler."""
 
     def __init__(self) -> None:
         self._fd: Optional[int] = None
+        self._tty_fp: Optional[Any] = None
         self._old_termios = None
+        self._raw_termios = None
+        self._old_sigcont = None
         self._active = False
+
+    def _apply_posix_noncanonical(self, fd: int) -> None:
+        """Configure Linux/macOS TTY for immediate single-keystroke input without Enter."""
+        import termios
+
+        attrs = termios.tcgetattr(fd)
+        # Disable software flow control (Ctrl+S/Q) and parity stripping; keep ICRNL
+        attrs[0] &= ~(termios.IXON | termios.IXOFF | termios.ISTRIP | termios.INPCK | termios.BRKINT)
+        # Disable canonical line buffering, local echo, extended input processing, and ISIG
+        # (Ctrl+C is delivered cleanly as \x03 -> 'CTRL_C' so background servers shut down safely)
+        attrs[3] &= ~(termios.ICANON | termios.ECHO | termios.ECHONL | termios.IEXTEN | termios.ISIG)
+        attrs[6][termios.VMIN] = 1
+        attrs[6][termios.VTIME] = 0
+        termios.tcsetattr(fd, termios.TCSANOW, attrs)
+        self._raw_termios = attrs
+
+    def _ensure_posix_mode(self) -> None:
+        """Re-apply non-canonical mode if another process or terminal reset ICANON."""
+        if IS_WINDOWS or self._fd is None:
+            return
+        try:
+            import termios
+
+            cur = termios.tcgetattr(self._fd)
+            if cur[3] & (termios.ICANON | termios.ECHO):
+                self._apply_posix_noncanonical(self._fd)
+        except Exception:
+            pass
 
     def __enter__(self) -> "TerminalIO":
         self._enable_vt100()
-        if not IS_WINDOWS and sys.stdin.isatty():
+        if not IS_WINDOWS:
             import termios
-            import tty
 
-            self._fd = sys.stdin.fileno()
-            self._old_termios = termios.tcgetattr(self._fd)
-            tty.setcbreak(self._fd)
+            fd: Optional[int] = None
+            try:
+                if sys.stdin.isatty():
+                    fd = sys.stdin.fileno()
+                else:
+                    self._tty_fp = open("/dev/tty", "rb", buffering=0)
+                    fd = self._tty_fp.fileno()
+            except OSError:
+                fd = None
+
+            if fd is not None:
+                try:
+                    self._fd = fd
+                    self._old_termios = termios.tcgetattr(fd)
+                    self._apply_posix_noncanonical(fd)
+                    # Re-apply non-canonical mode automatically after Ctrl+Z / fg (SIGCONT)
+                    import signal
+
+                    if hasattr(signal, "SIGCONT") and threading.current_thread() is threading.main_thread():
+                        prev = signal.getsignal(signal.SIGCONT)
+
+                        def _on_sigcont(signum: int, frame: Any) -> None:
+                            self._ensure_posix_mode()
+                            if callable(prev):
+                                prev(signum, frame)
+
+                        self._old_sigcont = prev
+                        signal.signal(signal.SIGCONT, _on_sigcont)
+                except Exception:
+                    self._fd = None
         self._active = True
-        sys.stdout.write("\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H")
+        # Alternate screen + hide cursor + DECPNM normal keypad mode (\x1b>) + clear
+        sys.stdout.write("\x1b[?1049h\x1b[?25l\x1b>\x1b[2J\x1b[H")
         sys.stdout.flush()
         return self
 
@@ -10334,13 +11195,29 @@ class TerminalIO:
             sys.stdout.flush()
         except OSError:
             pass
-        if not IS_WINDOWS and self._fd is not None and self._old_termios is not None:
-            import termios
+        if not IS_WINDOWS:
+            if self._old_sigcont is not None:
+                try:
+                    import signal
 
-            try:
-                termios.tcsetattr(self._fd, termios.TCSADRAIN, self._old_termios)
-            except termios.error:
-                pass
+                    if hasattr(signal, "SIGCONT") and threading.current_thread() is threading.main_thread():
+                        signal.signal(signal.SIGCONT, self._old_sigcont)
+                except Exception:
+                    pass
+                self._old_sigcont = None
+            if self._fd is not None and self._old_termios is not None:
+                import termios
+
+                try:
+                    termios.tcsetattr(self._fd, termios.TCSADRAIN, self._old_termios)
+                except termios.error:
+                    pass
+            if self._tty_fp is not None:
+                try:
+                    self._tty_fp.close()
+                except OSError:
+                    pass
+                self._tty_fp = None
 
     @staticmethod
     def _enable_vt100() -> None:
@@ -10403,19 +11280,49 @@ class TerminalIO:
         # POSIX (Linux / macOS)
         import select
 
-        if not sys.stdin.isatty():
-            time.sleep(timeout)
-            return None
+        fd = self._fd
+        if fd is None:
+            if not sys.stdin.isatty():
+                time.sleep(timeout)
+                return None
+            fd = sys.stdin.fileno()
 
-        fd = sys.stdin.fileno()
-        r, _, _ = select.select([fd], [], [], timeout)
+        self._ensure_posix_mode()
+
+        try:
+            r, _, _ = select.select([fd], [], [], timeout)
+        except (InterruptedError, OSError):
+            return None
         if not r:
             return None
 
-        b = os.read(fd, 1)
+        try:
+            b = os.read(fd, 1)
+        except OSError:
+            return None
         if not b:
             return None
-        ch = b.decode("utf-8", errors="ignore")
+
+        first = b[0]
+        # Complete multi-byte UTF-8 character if present
+        if first >= 0xC0:
+            extra = 1 if (first & 0xE0) == 0xC0 else (2 if (first & 0xF0) == 0xE0 else 3)
+            buf = bytearray(b)
+            for _ in range(extra):
+                try:
+                    r_u, _, _ = select.select([fd], [], [], 0.01)
+                    if not r_u:
+                        break
+                    nxt = os.read(fd, 1)
+                    if not nxt:
+                        break
+                    buf.extend(nxt)
+                except OSError:
+                    break
+            ch = buf.decode("utf-8", errors="ignore")
+        else:
+            ch = b.decode("utf-8", errors="ignore")
+
         if ch in ("\r", "\n"):
             return "ENTER"
         if ch in ("\x7f", "\x08"):
@@ -10425,33 +11332,28 @@ class TerminalIO:
         if ch == "\x03":
             return "CTRL_C"
         if ch == "\x1b":
-            r2, _, _ = select.select([fd], [], [], 0.025)
-            if not r2:
-                return "ESC"
-            seq = os.read(fd, 8).decode("utf-8", errors="ignore")
-            if seq.startswith("[A"):
-                return "UP"
-            if seq.startswith("[B"):
-                return "DOWN"
-            if seq.startswith("[C"):
-                return "RIGHT"
-            if seq.startswith("[D"):
-                return "LEFT"
-            if seq.startswith("[5~"):
-                return "PGUP"
-            if seq.startswith("[6~"):
-                return "PGDN"
-            if seq.startswith("[H") or seq.startswith("[1~"):
-                return "HOME"
-            if seq.startswith("[F") or seq.startswith("[4~"):
-                return "END"
-            if seq.startswith("OP") or seq.startswith("[11~"):
-                return "F1"
-            if seq.startswith("OQ") or seq.startswith("[12~"):
-                return "F2"
-            if seq.startswith("OR") or seq.startswith("[13~"):
-                return "F3"
-            return "ESC"
+            seq_buf = bytearray()
+            for _ in range(8):
+                try:
+                    r2, _, _ = select.select([fd], [], [], 0.025 if not seq_buf else 0.008)
+                except (InterruptedError, OSError):
+                    break
+                if not r2:
+                    break
+                try:
+                    part = os.read(fd, 1)
+                except OSError:
+                    break
+                if not part:
+                    break
+                seq_buf.extend(part)
+                cur_s = seq_buf.decode("utf-8", errors="ignore")
+                # Stop once a full CSI/SS3 terminator byte is received
+                if len(cur_s) >= 2 and cur_s[0] == "O":
+                    break
+                if len(cur_s) >= 2 and cur_s[0] == "[" and (cur_s[-1].isalpha() or cur_s[-1] == "~"):
+                    break
+            return _decode_posix_escape_seq(seq_buf.decode("utf-8", errors="ignore"))
         return ch
 
     @staticmethod
@@ -10796,6 +11698,17 @@ class ScannerTUI:
         self.ws_cli_prompt: bool = False
         self.ws_cli_prompt_buf: str = ""
 
+        # Live Trend & CSV Data Recorder state (shared across all protocols)
+        self.trend_session: Optional[TrendSession] = None
+        self.trend_origin: str = "home_menu"
+        self.trend_source: str = ""
+        self.trend_ch_idx: int = 0
+        self.trend_prompt: Optional[str] = None  # None, "channels", "yscale"
+        self.trend_prompt_buf: str = ""
+        self.trend_last_sim_ts: float = 0.0
+        self.trend_mb_mode_idx: int = 0
+        self.trend_record_dir: str = DATARECORD_DIR
+
         # Modal / overlay states:
         # "home_menu", "modbus_menu", "main", "range_picker", "filter", "export", "help",
         # "custom_ports", "interfaces", "usb", "ping", "ping_setup",
@@ -10968,6 +11881,7 @@ class ScannerTUI:
                 if self.mb_result is not None:
                     self.mb_result.samples.append(sample)
                     self.mb_sample_idx = len(self.mb_result.samples) - 1
+            self._feed_trend_modbus_sample(sample, fc, addr)
 
         def _worker() -> None:
             try:
@@ -11138,6 +12052,7 @@ class ScannerTUI:
         return True
 
     def _stop_all_background(self) -> None:
+        self._stop_trend_recording_if_active()
         self.scanner.cancel()
         self._stop_modbus_poll()
         self._stop_modbus_scan()
@@ -11150,6 +12065,253 @@ class ScannerTUI:
         self._stop_rest_server()
         self._stop_ws_server()
         self._disconnect_ws_client()
+
+    # --- Live Trend & CSV Recorder Controllers (All Protocols) ---
+
+    TREND_MB_MODES: List[Tuple[bool, float, str]] = [
+        (False, 1.0, "UINT16 x1"),
+        (True, 1.0, "INT16 x1"),
+        (False, 0.1, "UINT16 x0.1"),
+        (True, 0.1, "INT16 x0.1"),
+        (False, 0.01, "UINT16 x0.01"),
+        (True, 0.01, "INT16 x0.01"),
+    ]
+
+    @staticmethod
+    def _trend_modbus_bank_prefix(fc: int) -> str:
+        return {1: "CO", 2: "DI", 3: "HR", 4: "IR"}.get(fc, "REG")
+
+    def _trend_decode_modbus_val(self, raw_val: int, is_coil: bool = False) -> float:
+        if is_coil:
+            return 1.0 if raw_val else 0.0
+        signed, scale, _ = self.TREND_MB_MODES[self.trend_mb_mode_idx % len(self.TREND_MB_MODES)]
+        v = to_signed_16(raw_val) if signed else raw_val
+        return round(v * scale, 4)
+
+    def _stop_trend_recording_if_active(self) -> None:
+        if self.trend_session is not None and self.trend_session.is_recording:
+            fp, rows = self.trend_session.stop_record()
+            if fp:
+                self._set_status(f"Stopped & saved CSV ({rows} rows) -> {fp}")
+
+    def _trend_source_meta(self, source: str) -> Tuple[str, str]:
+        if source == "ping":
+            return "ping", f"Ping Live Trend ({self.ping_target})"
+        if source == "modbus":
+            tgt = f"{self.mb_tcp_ip}:{self.mb_tcp_port}" if self.mb_proto == "tcp" else self.mb_rtu_port
+            return "modbus", f"Modbus Poller Trend ({tgt} FC{self.mb_fc:02d}@{self.mb_addr})"
+        if source == "modbus_sim":
+            return "modbus_sim", f"Modbus Slave Sim Trend ({self.mb_sim_bank.upper()}@{self.mb_sim_view_addr})"
+        if source == "mqtt_client":
+            return "mqtt", f"MQTT Client Trend ({self.mqtt_cli_host}:{self.mqtt_cli_port})"
+        if source == "mqtt_broker":
+            return "mqtt_broker", f"Mini MQTT Broker Trend ({self.mqtt_brk_bind_ip}:{self.mqtt_brk_port})"
+        if source == "rest_client":
+            return "rest", f"REST API Client Trend ({self.rest_method} {self.rest_url})"
+        if source == "rest_server":
+            return "rest_mock", f"Mock REST Server Trend ({self.rest_srv_bind_ip}:{self.rest_srv_port})"
+        if source == "ws_client":
+            return "ws_client", f"WebSocket Client Trend ({self.ws_cli_url})"
+        if source == "ws_server":
+            return "ws_server", f"WebSocket Server Trend ({self.ws_srv_bind_ip}:{self.ws_srv_port}{self.ws_srv_path})"
+        return "generic", "Live Trend"
+
+    def _backfill_trend_from_source(self, source: str, session: TrendSession) -> None:
+        base_m = time.monotonic()
+        if source == "ping":
+            with self._lock:
+                samples = list(self.ping_result.samples) if self.ping_result else []
+            n = len(samples)
+            for idx, s in enumerate(samples):
+                if s.ok and s.rtt_ms is not None:
+                    session.add_sample({"RTT (ms)": float(s.rtt_ms)}, timestamp_iso=s.timestamp, mono_ts=base_m - (n - 1 - idx))
+        elif source == "modbus":
+            with self._lock:
+                res = self.mb_result
+                samples_mb = list(res.samples) if res else []
+                fc = res.function_code if res else self.mb_fc
+                addr = res.address if res else self.mb_addr
+            prefix = self._trend_modbus_bank_prefix(fc)
+            is_coil = fc in (1, 2)
+            n = len(samples_mb)
+            for idx, s in enumerate(samples_mb):
+                if s.ok and s.values:
+                    vals = {
+                        f"{prefix}[{addr + i}]": self._trend_decode_modbus_val(v, is_coil=is_coil)
+                        for i, v in enumerate(s.values)
+                    }
+                    session.add_sample(vals, timestamp_iso=s.timestamp, mono_ts=base_m - (n - 1 - idx))
+        elif source == "modbus_sim":
+            self._sample_modbus_sim_trend(force=True)
+        elif source == "mqtt_client" and self.mqtt_client is not None:
+            msgs = self.mqtt_client.get_messages(300)
+            n = len(msgs)
+            for idx, m in enumerate(msgs):
+                if m.direction == "RX":
+                    fields = extract_numeric_fields(m.payload_text, prefix=m.topic)
+                    if fields:
+                        session.add_sample(dict(fields), timestamp_iso=m.timestamp, mono_ts=base_m - (n - 1 - idx) * 0.2)
+        elif source == "mqtt_broker" and self.mqtt_broker is not None:
+            msgs = self.mqtt_broker.get_messages(300)
+            n = len(msgs)
+            for idx, m in enumerate(msgs):
+                fields = extract_numeric_fields(m.payload_text, prefix=m.topic)
+                if fields:
+                    session.add_sample(dict(fields), timestamp_iso=m.timestamp, mono_ts=base_m - (n - 1 - idx) * 0.2)
+        elif source == "rest_client":
+            with self._lock:
+                recs = list(self.rest_records)
+            n = len(recs)
+            for idx, rec in enumerate(recs):
+                vals: Dict[str, float] = {}
+                if rec.rtt_ms is not None:
+                    vals["RTT (ms)"] = float(rec.rtt_ms)
+                for k, v in extract_numeric_fields(rec.resp_body):
+                    vals[k] = v
+                if vals:
+                    session.add_sample(vals, timestamp_iso=rec.timestamp, mono_ts=base_m - (n - 1 - idx))
+        elif source == "rest_server" and self.rest_server is not None:
+            logs = self.rest_server.get_logs(200)
+            n = len(logs)
+            for idx, entry in enumerate(logs):
+                vals = dict(extract_numeric_fields(entry.req_body))
+                vals["resp_size (B)"] = float(entry.resp_size)
+                session.add_sample(vals, timestamp_iso=entry.timestamp, mono_ts=base_m - (n - 1 - idx) * 0.5)
+        elif source == "ws_client" and self.ws_client is not None:
+            msgs = self.ws_client.get_messages(300)
+            n = len(msgs)
+            for idx, m in enumerate(msgs):
+                if m.direction == "RX":
+                    fields = extract_numeric_fields(m.payload_text)
+                    if fields:
+                        session.add_sample(dict(fields), timestamp_iso=m.timestamp, mono_ts=base_m - (n - 1 - idx) * 0.2)
+        elif source == "ws_server" and self.ws_server is not None:
+            msgs = self.ws_server.get_messages(300)
+            n = len(msgs)
+            for idx, m in enumerate(msgs):
+                fields = extract_numeric_fields(m.payload_text)
+                if fields:
+                    session.add_sample(dict(fields), timestamp_iso=m.timestamp, mono_ts=base_m - (n - 1 - idx) * 0.2)
+
+    def _open_trend_view(self, source: str) -> None:
+        proto, title = self._trend_source_meta(source)
+        # Reuse active session if returning to same protocol source; otherwise create fresh session
+        if self.trend_session is None or self.trend_source != source:
+            self._stop_trend_recording_if_active()
+            session = TrendSession(
+                protocol=proto,
+                title=title,
+                window_size=120,
+                style="line",
+                max_channels=6,
+                record_dir=self.trend_record_dir,
+            )
+            self.trend_session = session
+            self.trend_source = source
+            self.trend_ch_idx = 0
+            self.trend_prompt = None
+            self.trend_prompt_buf = ""
+            self._backfill_trend_from_source(source, session)
+        else:
+            self.trend_session.title = title
+        self.trend_origin = source
+        self.mode = "trend"
+
+    def _feed_trend_ping_sample(self, sample: PingSample) -> None:
+        ts = self.trend_session
+        if ts is None or self.trend_source != "ping":
+            return
+        if sample.ok and sample.rtt_ms is not None:
+            ts.add_sample({"RTT (ms)": float(sample.rtt_ms)}, timestamp_iso=sample.timestamp)
+
+    def _feed_trend_modbus_sample(self, sample: ModbusPollSample, fc: int, addr: int) -> None:
+        ts = self.trend_session
+        if ts is None or self.trend_source != "modbus":
+            return
+        if sample.ok and sample.values:
+            prefix = self._trend_modbus_bank_prefix(fc)
+            is_coil = fc in (1, 2)
+            vals = {
+                f"{prefix}[{addr + i}]": self._trend_decode_modbus_val(v, is_coil=is_coil)
+                for i, v in enumerate(sample.values)
+            }
+            ts.add_sample(vals, timestamp_iso=sample.timestamp)
+
+    def _sample_modbus_sim_trend(self, force: bool = False) -> None:
+        ts = self.trend_session
+        if ts is None or self.trend_source != "modbus_sim":
+            return
+        now = time.monotonic()
+        if not force and (now - self.trend_last_sim_ts) < 0.25:
+            return
+        self.trend_last_sim_ts = now
+        bank = self.mb_sim_bank
+        prefix = bank.upper()
+        is_coil = bank in ("co", "di")
+        start = self.mb_sim_view_addr
+        qty = min(64, max(6, self.mb_sim_count))
+        raw_vals = self.mb_sim_store.get_bank(bank, start, qty)
+        vals = {
+            f"{prefix}[{start + i}]": self._trend_decode_modbus_val(v, is_coil=is_coil)
+            for i, v in enumerate(raw_vals)
+        }
+        ts.add_sample(vals)
+
+    def _feed_trend_mqtt_client_msg(self, msg: MqttMessage) -> None:
+        ts = self.trend_session
+        if ts is None or self.trend_source != "mqtt_client":
+            return
+        if msg.direction != "RX":
+            return
+        fields = extract_numeric_fields(msg.payload_text, prefix=msg.topic)
+        if fields:
+            ts.add_sample(dict(fields), timestamp_iso=msg.timestamp)
+
+    def _feed_trend_mqtt_broker_msg(self, msg: MqttMessage) -> None:
+        ts = self.trend_session
+        if ts is None or self.trend_source != "mqtt_broker":
+            return
+        fields = extract_numeric_fields(msg.payload_text, prefix=msg.topic)
+        if fields:
+            ts.add_sample(dict(fields), timestamp_iso=msg.timestamp)
+
+    def _feed_trend_rest_client_rec(self, rec: RestCallRecord) -> None:
+        ts = self.trend_session
+        if ts is None or self.trend_source != "rest_client":
+            return
+        vals: Dict[str, float] = {}
+        if rec.rtt_ms is not None:
+            vals["RTT (ms)"] = float(rec.rtt_ms)
+        for k, v in extract_numeric_fields(rec.resp_body):
+            vals[k] = v
+        if vals:
+            ts.add_sample(vals, timestamp_iso=rec.timestamp)
+
+    def _feed_trend_rest_server_log(self, entry: RestServerLogEntry) -> None:
+        ts = self.trend_session
+        if ts is None or self.trend_source != "rest_server":
+            return
+        vals = dict(extract_numeric_fields(entry.req_body))
+        vals["resp_size (B)"] = float(entry.resp_size)
+        ts.add_sample(vals, timestamp_iso=entry.timestamp)
+
+    def _feed_trend_ws_client_msg(self, msg: WsMessage) -> None:
+        ts = self.trend_session
+        if ts is None or self.trend_source != "ws_client":
+            return
+        if msg.direction != "RX":
+            return
+        fields = extract_numeric_fields(msg.payload_text)
+        if fields:
+            ts.add_sample(dict(fields), timestamp_iso=msg.timestamp)
+
+    def _feed_trend_ws_server_msg(self, msg: WsMessage) -> None:
+        ts = self.trend_session
+        if ts is None or self.trend_source != "ws_server":
+            return
+        fields = extract_numeric_fields(msg.payload_text)
+        if fields:
+            ts.add_sample(dict(fields), timestamp_iso=msg.timestamp)
 
     # --- Ping IP / Host Controllers ---
 
@@ -11221,6 +12383,7 @@ class ScannerTUI:
                 if self.ping_result is not None:
                     self.ping_result.samples.append(sample)
                     self.ping_sample_idx = len(self.ping_result.samples) - 1
+            self._feed_trend_ping_sample(sample)
 
         def _worker() -> None:
             try:
@@ -11545,6 +12708,7 @@ class ScannerTUI:
                 use_tls=self.mqtt_cli_tls,
                 tls_verify=self.mqtt_cli_tls_verify,
                 timeout=max(self.timeout, 2.0),
+                on_message=self._feed_trend_mqtt_client_msg,
             )
             client.connect()
             topics = parse_mqtt_topics_spec(self.mqtt_cli_sub_topics)
@@ -11690,6 +12854,7 @@ class ScannerTUI:
                 allow_anonymous=self.mqtt_brk_allow_anon,
                 username=self.mqtt_brk_user,
                 password=self.mqtt_brk_pass,
+                on_message=self._feed_trend_mqtt_broker_msg,
             )
             brk.start()
             self.mqtt_broker = brk
@@ -11829,6 +12994,7 @@ class ScannerTUI:
                 self.rest_records.append(rec)
                 self.rest_idx = len(self.rest_records) - 1
                 self.rest_detail_scroll = 0
+            self._feed_trend_rest_client_rec(rec)
 
         def _worker() -> None:
             try:
@@ -11967,6 +13133,7 @@ class ScannerTUI:
                 max_val=self.rest_srv_max_val,
                 delay_ms=self.rest_srv_delay_ms,
                 cors_enabled=self.rest_srv_cors,
+                on_request=self._feed_trend_rest_server_log,
             )
             srv.start()
             self.rest_server = srv
@@ -12114,6 +13281,7 @@ class ScannerTUI:
                 auto_push=self.ws_srv_auto_push,
                 certfile=self.ws_srv_cert,
                 keyfile=self.ws_srv_key,
+                on_message=self._feed_trend_ws_server_msg,
             )
             srv.start()
             self.ws_server = srv
@@ -12228,6 +13396,7 @@ class ScannerTUI:
                 headers=headers,
                 verify_tls=self.ws_cli_verify_tls,
                 timeout=self.ws_cli_timeout,
+                on_message=self._feed_trend_ws_client_msg,
             )
             cli.connect()
             self.ws_client = cli
@@ -13008,6 +14177,9 @@ class ScannerTUI:
         if self.mode == "ws_client":
             return self._handle_ws_client_key(key)
 
+        if self.mode == "trend":
+            return self._handle_trend_key(key)
+
         if self.mode == "ping_setup":
             return self._handle_ping_setup_key(key)
 
@@ -13339,6 +14511,9 @@ class ScannerTUI:
             self.rest_detail_scroll = 0
             self._set_status(f"REST Inspector: {'HEADERS + BODY' if self.rest_show_headers else 'BODY ONLY'}")
             return False
+        if key == "5":
+            self._open_trend_view("rest_client")
+            return False
         if key == "8":
             with self._lock:
                 self.rest_records.clear()
@@ -13494,6 +14669,9 @@ class ScannerTUI:
             if self.rest_server:
                 self.rest_server.pattern = self.rest_srv_pattern
             self._set_status(f"Mock REST Response Pattern -> {self.rest_srv_pattern.upper()}")
+            return False
+        if key == "7":
+            self._open_trend_view("rest_server")
             return False
         if key == "8":
             if self.rest_server:
@@ -13683,9 +14861,7 @@ class ScannerTUI:
             self._set_status(f"WebSocket Reply Mode -> {self.ws_srv_reply_mode.upper()}")
             return False
         if key == "8":
-            if self.ws_server:
-                self.ws_server.clear_messages()
-            self._set_status("Cleared WebSocket Server logs.")
+            self._open_trend_view("ws_server")
             return False
         if key == "9":
             if self.ws_server and self.ws_server.get_messages():
@@ -13801,6 +14977,9 @@ class ScannerTUI:
             else:
                 self._set_status("WebSocket client is not connected.")
             return False
+        if key == "6":
+            self._open_trend_view("ws_client")
+            return False
         if key == "8":
             if self.ws_client:
                 self.ws_client.clear_messages()
@@ -13829,6 +15008,131 @@ class ScannerTUI:
             self.ws_cli_detail_scroll += 4
         elif key == "PGUP":
             self.ws_cli_detail_scroll = max(0, self.ws_cli_detail_scroll - 4)
+        return False
+
+    def _handle_trend_key(self, key: str) -> bool:
+        ts = self.trend_session
+        if ts is None:
+            self.mode = self.trend_origin or "home_menu"
+            return False
+
+        # Inline prompts: channel filter / fixed Y scale
+        if self.trend_prompt:
+            if key == "ESC":
+                self.trend_prompt = None
+                self.trend_prompt_buf = ""
+                return False
+            if key == "ENTER":
+                mode_p = self.trend_prompt
+                raw = self.trend_prompt_buf.strip()
+                self.trend_prompt = None
+                self.trend_prompt_buf = ""
+                try:
+                    if mode_p == "channels":
+                        tokens = ts.set_channel_filter(raw)
+                        if tokens:
+                            # Rebuild channels from current protocol buffer matching the new filter
+                            was_rec = ts.is_recording
+                            if not was_rec:
+                                ts.clear_samples()
+                                self._backfill_trend_from_source(self.trend_source, ts)
+                            self._set_status(f"Trend channels filter: {', '.join(tokens)}")
+                        else:
+                            self._set_status("Trend channels filter cleared (AUTO all numeric channels).")
+                    elif mode_p == "yscale":
+                        if not raw:
+                            ts.set_y_bounds(None, None)
+                            self._set_status("Trend Y-Scale: AUTO")
+                        else:
+                            parts = raw.replace(";", ",").split(",")
+                            if len(parts) != 2:
+                                raise ValueError("Enter 'min,max' (e.g. 0,100) or empty for AUTO.")
+                            ts.set_y_bounds(float(parts[0].strip()), float(parts[1].strip()))
+                            self._set_status(f"Trend Y-Scale fixed: [{ts.y_min_fixed}, {ts.y_max_fixed}]")
+                except ValueError as exc:
+                    self._set_status(f"Trend config error: {exc}")
+                return False
+            if key == "BACKSPACE":
+                self.trend_prompt_buf = self.trend_prompt_buf[:-1]
+                return False
+            if len(key) == 1 and key.isprintable():
+                self.trend_prompt_buf += key
+            return False
+
+        if key in ("0", "ESC"):
+            self.mode = self.trend_origin or "home_menu"
+            return False
+        if key == "1":
+            self.trend_prompt = "channels"
+            self.trend_prompt_buf = ",".join(ts.channel_filter)
+            return False
+        if key == "2":
+            if ts.is_recording:
+                fp, rows = ts.stop_record()
+                self._set_status(f"Stopped REC ({rows} rows saved -> {fp})")
+            else:
+                try:
+                    fp = ts.start_record(record_dir=self.trend_record_dir)
+                    self._set_status(f"Started REC -> {fp}")
+                except OSError as exc:
+                    self._set_status(f"Record start failed: {exc}")
+            return False
+        if key == "3":
+            ts.paused = not ts.paused
+            self._set_status(f"Trend Display: {'PAUSED (REC still active if ON)' if ts.paused else 'LIVE'}")
+            return False
+        if key == "4":
+            idx = (TREND_WINDOWS.index(ts.window_size) + 1) % len(TREND_WINDOWS) if ts.window_size in TREND_WINDOWS else 0
+            ts.window_size = TREND_WINDOWS[idx]
+            self._set_status(f"Trend Window: {ts.window_size} samples")
+            return False
+        if key == "5":
+            idx = (TREND_STYLES.index(ts.style) + 1) % len(TREND_STYLES) if ts.style in TREND_STYLES else 0
+            ts.style = TREND_STYLES[idx]
+            self._set_status(f"Trend Chart Style: {ts.style.upper()}")
+            return False
+        if key == "6":
+            self.trend_prompt = "yscale"
+            if ts.y_min_fixed is not None and ts.y_max_fixed is not None:
+                self.trend_prompt_buf = f"{ts.y_min_fixed},{ts.y_max_fixed}"
+            else:
+                self.trend_prompt_buf = ""
+            return False
+        if key in ("7", "ENTER", " "):
+            ch_name = ts.toggle_channel(self.trend_ch_idx)
+            if ch_name:
+                ch_list = ts.get_channels()
+                st = "ON" if ch_list[self.trend_ch_idx].enabled else "OFF"
+                self._set_status(f"Channel '{ch_name}' -> {st}")
+            else:
+                self._set_status("No channels available yet.")
+            return False
+        if key == "8":
+            if self.trend_source in ("modbus", "modbus_sim"):
+                self.trend_mb_mode_idx = (self.trend_mb_mode_idx + 1) % len(self.TREND_MB_MODES)
+                _, _, lbl = self.TREND_MB_MODES[self.trend_mb_mode_idx]
+                if not ts.is_recording:
+                    ts.clear_samples()
+                    self._backfill_trend_from_source(self.trend_source, ts)
+                self._set_status(f"Modbus Trend Decode: {lbl}")
+            else:
+                for ch in ts.get_channels():
+                    ch.enabled = True
+                self._set_status("Enabled all trend channels.")
+            return False
+        if key == "9":
+            ts.clear_samples()
+            self.trend_ch_idx = 0
+            self._set_status("Cleared Trend buffer.")
+            return False
+
+        channels = ts.get_channels()
+        if key == "UP":
+            if self.trend_ch_idx > 0:
+                self.trend_ch_idx -= 1
+        elif key == "DOWN":
+            if channels and self.trend_ch_idx < len(channels) - 1:
+                self.trend_ch_idx += 1
         return False
 
     def _mqtt_menu_items(self) -> List[Tuple[str, str, str]]:
@@ -14138,15 +15442,11 @@ class ScannerTUI:
                 self._set_status("Auto-Publish PAUSED.")
             return False
         if key == "7":
-            self.mqtt_cli_prompt = "filter"
-            self.mqtt_cli_prompt_buf = self.mqtt_cli_filter
+            self._open_trend_view("mqtt_client")
             return False
         if key == "8":
-            if self.mqtt_client:
-                self.mqtt_client.clear_messages()
-            self.mqtt_cli_msg_idx = 0
-            self.mqtt_cli_list_scroll = 0
-            self._set_status("Cleared MQTT messages.")
+            self.mqtt_cli_prompt = "filter"
+            self.mqtt_cli_prompt_buf = self.mqtt_cli_filter
             return False
         if key == "9":
             msgs = self._filtered_mqtt_client_messages()
@@ -14281,6 +15581,9 @@ class ScannerTUI:
                 self.mqtt_broker.allow_anonymous = self.mqtt_brk_allow_anon
             self._set_status(f"Broker Auth Policy: {'ALLOW ANONYMOUS' if self.mqtt_brk_allow_anon else 'AUTH REQUIRED'}")
             return False
+        if key == "7":
+            self._open_trend_view("mqtt_broker")
+            return False
         if key == "8":
             if self.mqtt_broker:
                 self.mqtt_broker.clear_messages()
@@ -14411,6 +15714,9 @@ class ScannerTUI:
                 self.ping_sample_idx = 0
                 self.ping_list_scroll = 0
             self._set_status("Cleared Ping history.")
+            return False
+        if key == "5":
+            self._open_trend_view("ping")
             return False
         if key == "9":
             with self._lock:
@@ -14796,6 +16102,9 @@ class ScannerTUI:
             else:
                 self._set_status("No COM / serial ports detected.")
             return False
+        if key == "8":
+            self._open_trend_view("modbus")
+            return False
         if key == "9":
             with self._lock:
                 has_samples = bool(self.mb_result and self.mb_result.samples)
@@ -15163,8 +16472,7 @@ class ScannerTUI:
             self.mb_sim_editing = True
             return False
         if key == "9":
-            self.mb_sim_store.clear_bank(self.mb_sim_bank)
-            self._set_status(f"Zeroed all values in {self.mb_sim_bank.upper()}.")
+            self._open_trend_view("modbus_sim")
             return False
         if key in ("RIGHT", "+", "="):
             addr = min(65535, self.mb_sim_view_addr + self.mb_sim_reg_idx)
@@ -15238,6 +16546,8 @@ class ScannerTUI:
             return self._build_ws_client_setup(cols, rows)
         if self.mode == "ws_client":
             return self._build_ws_client_view(cols, rows)
+        if self.mode == "trend":
+            return self._build_trend_view(cols, rows)
         if self.mode == "ping_setup":
             return self._build_ping_setup(cols, rows)
         if self.mode == "ping":
@@ -16050,7 +17360,7 @@ class ScannerTUI:
         keys = (
             f"{BOLD}[1]{RESET}Setup  {BOLD}[2]{RESET}Restart  {BOLD}[3]{RESET}Stop  "
             f"{BOLD}[4]{RESET}View  {BOLD}[5]{RESET}TCP/RTU  {BOLD}[6]{RESET}Func  {com_hint}"
-            f"{BOLD}[9]{RESET}Export  {BOLD}[0]{RESET}Modbus Menu"
+            f"{BOLD}[8]{RESET}Trend  {BOLD}[9]{RESET}Export  {BOLD}[0]{RESET}Modbus Menu"
         )
         footer = [f"{DIM}{'-' * cols}{RESET}", msg_line, f"{BG_DARK}{FG_BRIGHT_WHITE} {keys}{RESET}"]
         body_rows = max(6, rows - len(header) - len(footer))
@@ -16687,7 +17997,7 @@ class ScannerTUI:
         keys = (
             f"{BOLD}[1]{RESET}Setup {BOLD}[2]{RESET}Start {BOLD}[3]{RESET}Stop "
             f"{BOLD}[4]{RESET}Edit {BOLD}[5]{RESET}Bank {BOLD}[6]{RESET}Pattern {BOLD}[7]{RESET}Pause "
-            f"{BOLD}[8]{RESET}Goto {BOLD}[9]{RESET}Zero {BOLD}[0]{RESET}Menu"
+            f"{BOLD}[8]{RESET}Goto {BOLD}[9]{RESET}Trend {BOLD}[0]{RESET}Menu"
         )
         footer = [f"{DIM}{'-' * cols}{RESET}", msg_line, f"{BG_DARK}{FG_BRIGHT_WHITE} {keys}{RESET}"]
         body_rows = max(6, rows - len(header) - len(footer))
@@ -16978,7 +18288,7 @@ class ScannerTUI:
         )
         keys = (
             f"{BOLD}[1]{RESET}New IP  {BOLD}[2]{RESET}Restart  {BOLD}[3]{RESET}Stop  "
-            f"{BOLD}[4]{RESET}Clear  {BOLD}[9]{RESET}Export  {BOLD}[0]{RESET}Main Menu"
+            f"{BOLD}[4]{RESET}Clear  {BOLD}[5]{RESET}Trend  {BOLD}[9]{RESET}Export  {BOLD}[0]{RESET}Main Menu"
         )
         footer = [f"{DIM}{'-' * cols}{RESET}", msg_line, f"{BG_DARK}{FG_BRIGHT_WHITE} {keys}{RESET}"]
         body_rows = max(6, rows - len(header) - len(footer))
@@ -17367,7 +18677,7 @@ class ScannerTUI:
 
         keys = (
             f"{BOLD}[1]{RESET}Setup {BOLD}[2]{RESET}Conn {BOLD}[3]{RESET}Disc {BOLD}[4]{RESET}Pub "
-            f"{BOLD}[5]{RESET}Sub {BOLD}[6]{RESET}AutoPub {BOLD}[7]{RESET}Filt {BOLD}[8]{RESET}Clr {BOLD}[9]{RESET}Exp {BOLD}[0]{RESET}Menu"
+            f"{BOLD}[5]{RESET}Sub {BOLD}[6]{RESET}AutoPub {BOLD}[7]{RESET}Trend {BOLD}[8]{RESET}Filt {BOLD}[9]{RESET}Exp {BOLD}[0]{RESET}Menu"
         )
         footer = [f"{DIM}{'-' * cols}{RESET}", msg_line, f"{BG_DARK}{FG_BRIGHT_WHITE} {keys}{RESET}"]
         body_rows = max(6, rows - len(header) - len(footer))
@@ -17560,7 +18870,7 @@ class ScannerTUI:
 
         keys = (
             f"{BOLD}[1]{RESET}Setup {BOLD}[2]{RESET}Start {BOLD}[3]{RESET}Stop {BOLD}[4]{RESET}Publish "
-            f"{BOLD}[5]{RESET}Auth {BOLD}[8]{RESET}Clear {BOLD}[9]{RESET}Export {BOLD}[0]{RESET}MQTT Menu"
+            f"{BOLD}[5]{RESET}Auth {BOLD}[7]{RESET}Trend {BOLD}[8]{RESET}Clear {BOLD}[9]{RESET}Export {BOLD}[0]{RESET}MQTT Menu"
         )
         footer = [f"{DIM}{'-' * cols}{RESET}", msg_line, f"{BG_DARK}{FG_BRIGHT_WHITE} {keys}{RESET}"]
         body_rows = max(6, rows - len(header) - len(footer))
@@ -17773,7 +19083,7 @@ class ScannerTUI:
         )
         keys = (
             f"{BOLD}[1]{RESET}Setup  {BOLD}[2]{RESET}Send  {BOLD}[3]{RESET}Stop  {BOLD}[4]{RESET}Headers  "
-            f"{BOLD}[8]{RESET}Clear  {BOLD}[9]{RESET}Export  {BOLD}[0]{RESET}REST Menu"
+            f"{BOLD}[5]{RESET}Trend  {BOLD}[8]{RESET}Clear  {BOLD}[9]{RESET}Export  {BOLD}[0]{RESET}REST Menu"
         )
         footer = [f"{DIM}{'-' * cols}{RESET}", msg_line, f"{BG_DARK}{FG_BRIGHT_WHITE} {keys}{RESET}"]
         body_rows = max(6, rows - len(header) - len(footer))
@@ -17934,7 +19244,7 @@ class ScannerTUI:
 
         keys = (
             f"{BOLD}[1]{RESET}Setup {BOLD}[2]{RESET}Start {BOLD}[3]{RESET}Stop {BOLD}[4]{RESET}Route "
-            f"{BOLD}[5]{RESET}Status {BOLD}[6]{RESET}Pattern {BOLD}[8]{RESET}Clear {BOLD}[9]{RESET}Export {BOLD}[0]{RESET}Menu"
+            f"{BOLD}[5]{RESET}Status {BOLD}[6]{RESET}Pattern {BOLD}[7]{RESET}Trend {BOLD}[8]{RESET}Clear {BOLD}[9]{RESET}Export {BOLD}[0]{RESET}Menu"
         )
         footer = [f"{DIM}{'-' * cols}{RESET}", msg_line, f"{BG_DARK}{FG_BRIGHT_WHITE} {keys}{RESET}"]
         body_rows = max(6, rows - len(header) - len(footer))
@@ -18124,7 +19434,7 @@ class ScannerTUI:
 
         keys = (
             f"{BOLD}[1]{RESET}Setup {BOLD}[2]{RESET}Start {BOLD}[3]{RESET}Stop {BOLD}[4]{RESET}Send "
-            f"{BOLD}[5]{RESET}Push1 {BOLD}[6]{RESET}AutoPush {BOLD}[7]{RESET}Reply {BOLD}[8]{RESET}Clr {BOLD}[9]{RESET}Exp {BOLD}[0]{RESET}Menu"
+            f"{BOLD}[5]{RESET}Push1 {BOLD}[6]{RESET}AutoPush {BOLD}[7]{RESET}Reply {BOLD}[8]{RESET}Trend {BOLD}[9]{RESET}Exp {BOLD}[0]{RESET}Menu"
         )
         footer = [f"{DIM}{'-' * cols}{RESET}", msg_line, f"{BG_DARK}{FG_BRIGHT_WHITE} {keys}{RESET}"]
         body_rows = max(6, rows - len(header) - len(footer))
@@ -18225,7 +19535,7 @@ class ScannerTUI:
 
         keys = (
             f"{BOLD}[1]{RESET}Setup {BOLD}[2]{RESET}Conn {BOLD}[3]{RESET}Disc {BOLD}[4]{RESET}Send "
-            f"{BOLD}[5]{RESET}Ping {BOLD}[8]{RESET}Clear {BOLD}[9]{RESET}Export {BOLD}[0]{RESET}WS Menu"
+            f"{BOLD}[5]{RESET}Ping {BOLD}[6]{RESET}Trend {BOLD}[8]{RESET}Clear {BOLD}[9]{RESET}Export {BOLD}[0]{RESET}WS Menu"
         )
         footer = [f"{DIM}{'-' * cols}{RESET}", msg_line, f"{BG_DARK}{FG_BRIGHT_WHITE} {keys}{RESET}"]
         body_rows = max(6, rows - len(header) - len(footer))
@@ -18310,6 +19620,122 @@ class ScannerTUI:
         while len(view) < height:
             view.append("")
         return view[:height]
+
+    def _build_trend_view(self, cols: int, rows: int) -> List[str]:
+        ts = self.trend_session
+        if ts is None:
+            ts = TrendSession(protocol="generic", title="Live Trend", record_dir=self.trend_record_dir)
+            self.trend_session = ts
+
+        if self.trend_source == "modbus_sim":
+            self._sample_modbus_sim_trend(force=False)
+
+        channels = ts.get_channels()
+        if channels:
+            self.trend_ch_idx = max(0, min(self.trend_ch_idx, len(channels) - 1))
+        else:
+            self.trend_ch_idx = 0
+
+        if ts.is_recording:
+            el = int(ts.record_elapsed_sec)
+            mm, ss = divmod(el, 60)
+            fname = os.path.basename(ts.record_filepath or "")
+            rec_lbl = f"{FG_RED}{BOLD}● REC {mm:02d}:{ss:02d} ({ts.record_rows} rows -> {self.trend_record_dir}/{fname}){RESET}"
+        else:
+            rec_lbl = f"{DIM}REC: OFF (folder: {self.trend_record_dir}/){RESET}"
+
+        state_lbl = f"{FG_YELLOW}{BOLD}PAUSED{RESET}" if ts.paused else f"{FG_BRIGHT_GREEN}{BOLD}LIVE{RESET}"
+        yscale_lbl = (
+            f"[{ts.y_min_fixed:g}..{ts.y_max_fixed:g}]"
+            if (ts.y_min_fixed is not None and ts.y_max_fixed is not None)
+            else "AUTO"
+        )
+        filt_lbl = ",".join(ts.channel_filter) if ts.channel_filter else "ALL (auto)"
+        extra_mb = ""
+        if self.trend_source in ("modbus", "modbus_sim"):
+            _, _, mb_lbl = self.TREND_MB_MODES[self.trend_mb_mode_idx % len(self.TREND_MB_MODES)]
+            extra_mb = f"  {FG_CYAN}Decode:{RESET} {FG_YELLOW}{mb_lbl}{RESET}"
+
+        header = [
+            f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — {ts.title} {RESET}  {state_lbl}  {rec_lbl}",
+            f"  {FG_CYAN}Style:{RESET} {BOLD}{ts.style.upper()}{RESET}  "
+            f"{FG_CYAN}Win:{RESET} {ts.window_size}  "
+            f"{FG_CYAN}Y-Scale:{RESET} {yscale_lbl}  "
+            f"{FG_CYAN}Filter:{RESET} {filt_lbl}  "
+            f"{FG_CYAN}Samples:{RESET} {ts.total_samples}{extra_mb}",
+            f"{DIM}{'-' * cols}{RESET}",
+        ]
+
+        if self.trend_prompt == "channels":
+            hint = (
+                "e.g. 0,1,2 or HR[0],HR[3]"
+                if self.trend_source in ("modbus", "modbus_sim")
+                else "e.g. temp_c,hum_pct or factory/line1 (empty=AUTO)"
+            )
+            msg_line = (
+                f"{BG_DARK}{FG_BRIGHT_YELLOW} Select Channels ({hint}): "
+                f"{self.trend_prompt_buf}_  [Enter] Apply | [Esc] Cancel {RESET}"
+            )
+        elif self.trend_prompt == "yscale":
+            msg_line = (
+                f"{BG_DARK}{FG_BRIGHT_YELLOW} Fixed Y-Scale 'min,max' (empty = AUTO): "
+                f"{self.trend_prompt_buf}_  [Enter] Apply | [Esc] Cancel {RESET}"
+            )
+        elif self.status_message and (time.monotonic() - self.status_ts) < 10.0:
+            msg_line = f"{FG_BRIGHT_YELLOW}>> {self.status_message}{RESET}"
+        else:
+            msg_line = (
+                f"{DIM}↑/↓ Select Channel  |  [Enter]/[7] Toggle ON/OFF  |  "
+                f"[2] Start/Stop CSV Record -> {self.trend_record_dir}/  |  [1] Filter Channels{RESET}"
+            )
+
+        rec_btn = f"{FG_RED}{BOLD}[2]StopREC{RESET}" if ts.is_recording else f"{BOLD}[2]{RESET}StartREC"
+        k8_lbl = f"{BOLD}[8]{RESET}Scale " if self.trend_source in ("modbus", "modbus_sim") else f"{BOLD}[8]{RESET}AllON "
+        keys = (
+            f"{BOLD}[1]{RESET}ChFilter {rec_btn} {BOLD}[3]{RESET}{'Resume' if ts.paused else 'Pause'} "
+            f"{BOLD}[4]{RESET}Win {BOLD}[5]{RESET}Style {BOLD}[6]{RESET}YScale "
+            f"{BOLD}[7]{RESET}Toggle {k8_lbl}{BOLD}[9]{RESET}Clr {BOLD}[0]{RESET}Back"
+        )
+        footer = [f"{DIM}{'-' * cols}{RESET}", msg_line, f"{BG_DARK}{FG_BRIGHT_WHITE} {keys}{RESET}"]
+
+        body_rows = max(8, rows - len(header) - len(footer))
+        legend_h = min(max(3, len(channels) + 2), max(3, body_rows // 3))
+        chart_h = max(6, body_rows - legend_h - 1)
+
+        chart_lines = render_trend_chart(ts, cols, chart_h)
+        legend_lines: List[str] = [
+            f"{BOLD}{FG_CYAN}  {'CH':<3} {'ON':<4} {'CHANNEL NAME':<28} {'LAST':>10} {'MIN':>10} {'AVG':>10} {'MAX':>10} {'PTS':>6}{RESET}"
+        ]
+        if not channels:
+            legend_lines.append(
+                f"  {DIM}Waiting for numeric data from {self.trend_source}... "
+                f"(Press [2] anytime to Start/Stop CSV recording to {self.trend_record_dir}/){RESET}"
+            )
+        else:
+            vis_slots = max(1, legend_h - 1)
+            start_i = max(0, self.trend_ch_idx - vis_slots + 1)
+            for idx in range(start_i, min(len(channels), start_i + vis_slots)):
+                ch = channels[idx]
+                last_v, min_v, avg_v, max_v = ch.stats(ts.window_size)
+                is_sel = idx == self.trend_ch_idx
+                marker = ">" if is_sel else " "
+                on_tag = "YES" if ch.enabled else "OFF"
+                dot = f"{ch.color}●{RESET}" if ch.enabled else f"{DIM}○{RESET}"
+                lv = f"{last_v:.2f}" if last_v is not None else "-"
+                mn = f"{min_v:.2f}" if min_v is not None else "-"
+                av = f"{avg_v:.2f}" if avg_v is not None else "-"
+                mx = f"{max_v:.2f}" if max_v is not None else "-"
+                row_txt = f"{marker}#{idx + 1:<2} {on_tag:<4} {ch.name[:28]:<28} {lv:>10} {mn:>10} {av:>10} {mx:>10} {ch.sample_count:>6}"
+                if is_sel:
+                    legend_lines.append(f"{REVERSE}{BOLD}{ansi_pad(row_txt, cols)}{RESET}")
+                else:
+                    legend_lines.append(f" {dot}{row_txt[1:]}")
+
+        while len(legend_lines) < legend_h:
+            legend_lines.append("")
+
+        body = chart_lines[:chart_h] + [f"{DIM}{'-' * cols}{RESET}"] + legend_lines[:legend_h]
+        return header + body + footer
 
 # === cli.py ===
 """CLI entry point and non-interactive detailed output renderers for GBScanner."""

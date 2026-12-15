@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import http.server
 import json
 import os
@@ -103,7 +104,8 @@ from gbscanner.rest_api import (
 )
 from gbscanner.scanner import IPScanner, classify_host, collect_findings, export_csv, export_json, export_markdown
 from gbscanner.targets import detect_local_interfaces, parse_ports_spec, parse_target_spec
-from gbscanner.tui import ScannerTUI, visible_len
+from gbscanner.trend import TrendSession, extract_numeric_fields, render_trend_chart
+from gbscanner.tui import ScannerTUI, _decode_posix_escape_seq, visible_len
 from gbscanner.usb import (
     _parse_lsusb_output,
     _parse_macos_system_profiler_usb,
@@ -571,6 +573,7 @@ class TestClassifierAndLocalHttpScan(unittest.TestCase):
             "ws_server_setup",
             "ws_client",
             "ws_client_setup",
+            "trend",
             "help",
             "export",
             "custom_ports",
@@ -1985,6 +1988,187 @@ class TestRestAndWebSocketSuite(unittest.TestCase):
             self.assertTrue(len(tui._build_frame(120, 32)) <= 32)
         finally:
             tui._stop_all_background()
+
+
+class TestTrendAndLinuxTerminal(unittest.TestCase):
+    def test_extract_numeric_fields_scalar_json_and_kv(self) -> None:
+        self.assertEqual(extract_numeric_fields("24.5", prefix="sensor/t"), [("sensor/t", 24.5)])
+        js = '{"ok":true,"seq":3,"temp_c":26.4,"hum_pct":58,"meta":{"v":3.3}}'
+        fields = dict(extract_numeric_fields(js, prefix="line1"))
+        self.assertNotIn("line1::ok", fields)
+        self.assertAlmostEqual(fields["line1::temp_c"], 26.4)
+        self.assertAlmostEqual(fields["line1::hum_pct"], 58.0)
+        self.assertAlmostEqual(fields["line1::meta.v"], 3.3)
+        kv = dict(extract_numeric_fields("temp=21.5 pressure=101.3"))
+        self.assertAlmostEqual(kv["temp"], 21.5)
+        self.assertAlmostEqual(kv["pressure"], 101.3)
+
+    def test_trend_session_braille_ascii_filter_and_csv_datarecord(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            rec_dir = os.path.join(tmp, "datarecord")
+            ts = TrendSession(protocol="modbus", title="Test Modbus Trend", window_size=60, record_dir=rec_dir)
+            ts.add_sample({"HR[0]": 10.0, "HR[1]": 20.0})
+            ts.add_sample({"HR[0]": 15.0, "HR[1]": 25.0})
+
+            # Start CSV recording into datarecord/
+            csv_path = ts.start_record(record_dir=rec_dir)
+            self.assertTrue(ts.is_recording)
+            self.assertTrue(os.path.isdir(rec_dir))
+            self.assertTrue(csv_path.startswith(rec_dir))
+
+            ts.add_sample({"HR[0]": 18.0, "HR[1]": 28.0})
+            # Add a brand new dynamic channel mid-recording -> header must expand cleanly!
+            ts.add_sample({"HR[0]": 22.0, "HR[1]": 31.0, "HR[2]": 99.5})
+
+            # Render all 4 smooth styles: line, area, smooth, braille
+            l_lines = render_trend_chart(ts, width=80, height=12)
+            self.assertEqual(len(l_lines), 12)
+            self.assertTrue(any(any(ch in "─│╭╮╰╯" for ch in ln) for ln in l_lines))
+            self.assertTrue(any("┄" in ln for ln in l_lines))
+
+            ts.style = "area"
+            a_lines = render_trend_chart(ts, width=80, height=12)
+            self.assertEqual(len(a_lines), 12)
+            self.assertTrue(any(any(ch in "▁▂▃▄▅▆▇█" for ch in ln) for ln in a_lines))
+
+            ts.style = "smooth"
+            s_lines = render_trend_chart(ts, width=80, height=12)
+            self.assertEqual(len(s_lines), 12)
+            self.assertTrue(any(any(0x2800 <= ord(ch) <= 0x28FF for ch in ln) for ln in s_lines))
+
+            ts.style = "braille"
+            b_lines = render_trend_chart(ts, width=80, height=12)
+            self.assertEqual(len(b_lines), 12)
+            self.assertTrue(any(any(0x2800 <= ord(ch) <= 0x28FF for ch in ln) for ln in b_lines))
+
+            # Stop recording & validate CSV content
+            saved_path, row_cnt = ts.stop_record()
+            self.assertFalse(ts.is_recording)
+            self.assertEqual(saved_path, csv_path)
+            self.assertEqual(row_cnt, 2)
+            with open(csv_path, "r", encoding="utf-8") as f:
+                rows = list(csv.reader(f))
+            self.assertEqual(rows[0], ["timestamp", "elapsed_sec", "HR[0]", "HR[1]", "HR[2]"])
+            self.assertEqual(len(rows), 3)  # header + 2 recorded rows
+            self.assertEqual(float(rows[1][2]), 18.0)
+            self.assertEqual(rows[1][4], "")
+            self.assertEqual(float(rows[2][4]), 99.5)
+
+            # Channel filter & Y-bounds
+            ts.set_channel_filter("0,2")
+            chs = {c.name: c.enabled for c in ts.get_channels()}
+            self.assertTrue(chs["HR[0]"])
+            self.assertFalse(chs["HR[1]"])
+            self.assertTrue(chs["HR[2]"])
+            ts.set_y_bounds(0.0, 100.0)
+            self.assertEqual((ts.y_min_fixed, ts.y_max_fixed), (0.0, 100.0))
+
+    def test_tui_trend_across_all_protocols_and_csv_record(self) -> None:
+        tui = ScannerTUI()
+        with tempfile.TemporaryDirectory() as tmp:
+            tui.trend_record_dir = os.path.join(tmp, "datarecord")
+            try:
+                # 1. Ping -> [5] Trend
+                tui.ping_result = run_ping_session(
+                    target="127.0.0.1",
+                    count=2,
+                    interval=0.0,
+                    ping_fn=lambda _ip, _t: (True, 1.5, 64),
+                )
+                tui.mode = "ping"
+                tui._handle_key("5", 30)
+                self.assertEqual(tui.mode, "trend")
+                self.assertEqual(tui.trend_source, "ping")
+                self.assertTrue(any(c.name == "RTT (ms)" for c in tui.trend_session.get_channels()))
+
+                # 2. Modbus Poller -> [8] Trend + live Start/Stop REC ([2]) + Scale ([8])
+                tui.mb_proto = "tcp"
+                tui.mb_fc = 3
+                tui.mb_addr = 0
+                tui.mb_result = poll_modbus_rtu(
+                    com_port="COM1",
+                    count=2,
+                    interval=0.0,
+                    quantity=2,
+                    transport=type(
+                        "_DummyTr",
+                        (),
+                        {
+                            "exchange": lambda _s, _a, _e, _t: build_rtu_adu(1, struct.pack(">BB2H", 3, 4, 250, 65526)),
+                            "close": lambda _s: None,
+                        },
+                    )(),
+                )
+                tui.mode = "modbus"
+                tui._handle_key("8", 30)
+                self.assertEqual(tui.mode, "trend")
+                self.assertEqual(tui.trend_source, "modbus")
+                self.assertEqual(len(tui.trend_session.get_channels()), 2)
+
+                # Start recording via [2], feed a live Modbus sample, then Stop recording via [2]
+                tui._handle_key("2", 30)
+                self.assertTrue(tui.trend_session.is_recording)
+                tui._feed_trend_modbus_sample(
+                    ModbusPollSample(cycle=3, timestamp="2026-12-15T01:00:00Z", ok=True, rtt_ms=1.0, values=[265, 65520]),
+                    fc=3,
+                    addr=0,
+                )
+                rec_path = tui.trend_session.record_filepath
+                tui._handle_key("2", 30)
+                self.assertFalse(tui.trend_session.is_recording)
+                self.assertTrue(rec_path and os.path.isfile(rec_path))
+                self.assertTrue(os.path.getsize(rec_path) > 25)
+
+                # Cycle Modbus decode/scale via [8] (UINT16 -> INT16), Style via [5] (line -> area), Window via [4]
+                tui._handle_key("8", 30)
+                self.assertAlmostEqual(tui.trend_session.get_channels()[1].last_value, -10.0)
+                self.assertEqual(tui.trend_session.style, "line")
+                tui._handle_key("5", 30)
+                self.assertEqual(tui.trend_session.style, "area")
+                tui._handle_key("4", 30)
+                self.assertEqual(tui.trend_session.window_size, 240)
+                tui._handle_key("4", 30)
+                self.assertEqual(tui.trend_session.window_size, 500)
+                tui._handle_key("4", 30)
+                self.assertEqual(tui.trend_session.window_size, 1000)
+                self.assertTrue(len(tui._build_frame(140, 36)) <= 36)
+                self.assertTrue(len(tui._build_frame(80, 24)) <= 24)
+
+                # 3. Verify Trend key entry on remaining protocols: modbus_sim, mqtt_client, mqtt_broker, rest_client, rest_server, ws_client, ws_server
+                for src_mode, key in (
+                    ("modbus_sim", "9"),
+                    ("mqtt_client", "7"),
+                    ("mqtt_broker", "7"),
+                    ("rest_client", "5"),
+                    ("rest_server", "7"),
+                    ("ws_client", "6"),
+                    ("ws_server", "8"),
+                ):
+                    tui.mode = src_mode
+                    tui._handle_key(key, 30)
+                    self.assertEqual(tui.mode, "trend", f"{src_mode} key {key} should open trend")
+                    self.assertEqual(tui.trend_source, src_mode)
+                    self.assertTrue(len(tui._build_frame(120, 30)) <= 30)
+                    # [0] returns to origin screen
+                    tui._handle_key("0", 30)
+                    self.assertEqual(tui.mode, src_mode)
+            finally:
+                tui._stop_all_background()
+
+    def test_posix_escape_sequence_and_numpad_decoding(self) -> None:
+        self.assertEqual(_decode_posix_escape_seq("[A"), "UP")
+        self.assertEqual(_decode_posix_escape_seq("OA"), "UP")
+        self.assertEqual(_decode_posix_escape_seq("[B"), "DOWN")
+        self.assertEqual(_decode_posix_escape_seq("[C"), "RIGHT")
+        self.assertEqual(_decode_posix_escape_seq("[D"), "LEFT")
+        self.assertEqual(_decode_posix_escape_seq("[7~"), "HOME")
+        self.assertEqual(_decode_posix_escape_seq("[8~"), "END")
+        self.assertEqual(_decode_posix_escape_seq("OH"), "HOME")
+        self.assertEqual(_decode_posix_escape_seq("OF"), "END")
+        # Linux Application Keypad (Numpad) digits & Enter
+        for seq, expected in (("Op", "0"), ("Oq", "1"), ("Or", "2"), ("Os", "3"), ("Oy", "9"), ("OM", "ENTER")):
+            self.assertEqual(_decode_posix_escape_seq(seq), expected)
+        self.assertEqual(_decode_posix_escape_seq(""), "ESC")
 
 
 if __name__ == "__main__":
