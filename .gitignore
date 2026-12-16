@@ -12,6 +12,7 @@ venv/
 env/
 *.egg-info/
 build/
+*.spec
 
 # IDE & OS files
 .vscode/

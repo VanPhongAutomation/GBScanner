@@ -1633,6 +1633,7 @@ class GBScannerWebServer:
         if self._running:
             return
         state = self.state
+        server_ref = self
 
         class _Handler(http.server.BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
@@ -1983,6 +1984,9 @@ class GBScannerWebServer:
                             state.trend_source = "csv"
                             state.trend_session = session
                         self._send_json(200, state.get_trend_data(window=0))
+                    elif p == "/api/shutdown":
+                        self._send_json(200, {"ok": True, "message": "Shutting down GBScanner Web Server..."})
+                        threading.Timer(0.15, server_ref.stop).start()
                     else:
                         self._send_json(404, {"error": f"Unknown endpoint: {p}"})
                 except Exception as exc:
@@ -2008,3 +2012,81 @@ class GBScannerWebServer:
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=1.5)
         self._thread = None
+
+
+def launch_web_app(
+    bind_ip: str = "127.0.0.1",
+    port: int = 8888,
+    lang: str = "en",
+    open_browser: bool = True,
+    quiet: bool = False,
+) -> int:
+    """Launch GBScanner Web UI with smart port reuse/fallback and browser auto-open."""
+    import urllib.request
+    import webbrowser
+
+    probe_host = "127.0.0.1" if bind_ip in ("0.0.0.0", "") else bind_ip
+    # If GBScanner Web UI is already running on the requested port, just open it in the browser
+    if port > 0:
+        try:
+            url_existing = f"http://{probe_host}:{port}"
+            with urllib.request.urlopen(f"{url_existing}/api/state", timeout=0.4) as resp:
+                if resp.status == 200:
+                    data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                    if data.get("app_name") == __app_name__:
+                        if not quiet:
+                            print(f"{__app_name__} Web UI is already running at {url_existing}")
+                        if open_browser:
+                            try:
+                                webbrowser.open(url_existing)
+                            except Exception:
+                                pass
+                        return 0
+        except Exception:
+            pass
+
+    web_srv: Optional[GBScannerWebServer] = None
+    last_err: Optional[Exception] = None
+    candidates = [port] + ([port + i for i in range(1, 21) if port + i <= 65535] + [0] if port > 0 else [])
+    for p in candidates:
+        try:
+            cand = GBScannerWebServer(bind_ip=bind_ip, port=p, lang=lang)
+            cand.start()
+            web_srv = cand
+            break
+        except OSError as exc:
+            last_err = exc
+            continue
+    if web_srv is None:
+        if not quiet:
+            print(f"Error: Unable to start Web UI server: {last_err}")
+        return 2
+
+    host, bound_port = web_srv.bound_address
+    local_url = f"http://{'127.0.0.1' if host == '0.0.0.0' else host}:{bound_port}"
+    if not quiet:
+        print()
+        print(f"=== {__app_name__} v{__version__} | Web UI Server ({lang.upper()}) ===")
+        print(f"  Local URL : {local_url}")
+        if host == "0.0.0.0":
+            lan_ips = [i.ip for i in detect_local_interfaces() if not i.is_loopback]
+            if lan_ips:
+                print(f"  LAN URLs  : {', '.join(f'http://{ip}:{bound_port}' for ip in lan_ips[:4])}")
+        print("  Click 'Stop Server' in Web UI or press Ctrl+C to stop...")
+        print()
+
+    if open_browser:
+        try:
+            webbrowser.open(local_url)
+        except Exception:
+            pass
+
+    try:
+        while web_srv.is_running:
+            time.sleep(0.25)
+    except KeyboardInterrupt:
+        if not quiet:
+            print("\nStopping GBScanner Web UI Server...")
+    finally:
+        web_srv.stop()
+    return 0

@@ -113,116 +113,122 @@
 ### 11. Portable đa nền tảng & tối ưu Terminal Linux
 - Tối ưu đọc phím trên Linux/macOS bằng cấu hình `termios` non-canonical trực tiếp (`TCSANOW`, tắt `ICANON/ECHO/IEXTEN/ISIG/IXON`), tự phục hồi sau `SIGCONT`, hỗ trợ **Numpad** và đọc đa byte UTF-8, tách `stdin=DEVNULL` cho các tiến trình con — bấm số vào thẳng chức năng không cần nhấn Enter.
 - Chạy trực tiếp trên **Windows**, **macOS**, **Linux** với Python 3.8+ mà **không cần `pip install`**.
-- Có sẵn script đóng gói thành **1 file duy nhất** (`dist/gbscanner.py` và `dist/gbscanner.pyz`) để copy mang đi bất kỳ đâu.
+- Toàn bộ file chạy đã được build sẵn **ngay ở thư mục gốc** (không dùng thư mục `dist/`):
+  - **Bản Web UI (Double-click mở thẳng trình duyệt)**: `GBScanner_web.exe` (Windows, **không cần cài Python**), `GBScanner_web.pyw` (Windows/Linux/macOS, cần Python 3.8+), `GBScanner_web.command` (macOS), `GBScanner_web.sh` (Linux).
+  - **Bản Terminal (TUI & CLI)**: `GBScanner_terminal.exe` (Windows, **không cần cài Python**), `GBScanner_terminal.py` (Windows/Linux/macOS, cần Python 3.8+).
 
 ## Cài đặt & Sử dụng
 
-### Chạy TUI tương tác (khuyên dùng)
+### Cách 1: Double-click mở thẳng trên trình duyệt (`GBScanner_web`) — *Khuyên dùng*
+| File ở thư mục gốc | Nền tảng | Yêu cầu | Cách chạy |
+|---|---|---|---|
+| **`GBScanner_web.exe`** | Windows 10/11 | **Không cần cài Python** | Double-click mở thẳng trình duyệt (chạy ngầm, không hiện cửa sổ đen) |
+| **`GBScanner_web.pyw`** | Windows / Linux / macOS | Python 3.8+ (0 thư viện ngoài) | Double-click trên Windows hoặc `python3 GBScanner_web.pyw` |
+| **`GBScanner_web.command`** | macOS | Python 3.8+ | Double-click trong Finder |
+| **`GBScanner_web.sh`** | Linux | Python 3.8+ | `./GBScanner_web.sh` (hoặc double-click Run) |
+
+- Tự động phát hiện nếu GBScanner Web đang chạy ở cổng `8888` thì mở lại tab sẵn có (không tạo tiến trình trùng); nếu cổng `8888` bị app khác chiếm sẽ tự chuyển sang cổng trống (`8889..`).
+- Nhấn nút **`⏻ Stop`** ở góc phải trên cùng giao diện Web UI để tắt server gọn gàng.
+
+### Cách 2: Chạy bản Terminal TUI / CLI (`GBScanner_terminal`)
+| File ở thư mục gốc | Nền tảng | Yêu cầu | Cách chạy |
+|---|---|---|---|
+| **`GBScanner_terminal.exe`** | Windows 10/11 | **Không cần cài Python** | Double-click mở TUI hoặc chạy trong PowerShell/CMD với các cờ CLI |
+| **`GBScanner_terminal.py`** | Windows / Linux / macOS | Python 3.8+ (0 thư viện ngoài) | `python3 GBScanner_terminal.py` (hoặc `python GBScanner_terminal.py`) |
+
 ```bash
-python3 gbscanner.py
-# Hoặc chỉ định ngay dải IP:
-python3 gbscanner.py 192.168.1.0/24
+# Chạy TUI tương tác (file đơn portable hoặc từ mã nguồn):
+python3 GBScanner_terminal.py
+python3 GBScanner_terminal.py 192.168.1.0/24
+# Hoặc trên Windows (không cần cài Python):
+.\GBScanner_terminal.exe
 ```
 
-### Chạy bằng 1 file portable duy nhất (sau khi build)
+### Tự build lại toàn bộ file chạy (sau khi sửa mã nguồn)
 ```bash
+# Build các file portable .py / .pyw / .command / .sh ngay tại thư mục gốc:
 python3 build_portable.py
-python3 dist/gbscanner.py
-# Hoặc trên Windows:
-python dist\gbscanner.py
+
+# Build cả file portable lẫn file .exe độc lập (cần pyinstaller trên máy build):
+python build_portable.py --exe
 ```
 
 ### Chạy chế độ CLI (script / pipe / xuất báo cáo)
+*(Có thể thay `python3 GBScanner_terminal.py` bằng `.\GBScanner_terminal.exe` trên Windows hoặc `python3 gbscanner.py`)*
 ```bash
 # Liệt kê card mạng & subnet IPv4 hiện có
-python3 gbscanner.py --list-ifaces
+python3 GBScanner_terminal.py --list-ifaces
 
 # Quét trạng thái chi tiết toàn bộ card mạng hiện tại & xuất báo cáo
-python3 gbscanner.py --scan-ifaces --json ifaces.json --md ifaces.md
+python3 GBScanner_terminal.py --scan-ifaces --json ifaces.json --md ifaces.md
 
 # Quét USB port & kiểm tra kết nối thiết bị trên USB
-python3 gbscanner.py --scan-usb --json usb.json --md usb.md
-python3 gbscanner.py --scan-usb --no-hubs
+python3 GBScanner_terminal.py --scan-usb --json usb.json --md usb.md
+python3 GBScanner_terminal.py --scan-usb --no-hubs
 
 # Quét dải IP ở chế độ CLI với SNMP và xuất báo cáo
-python3 gbscanner.py 192.168.1.0/24 --cli --profile standard --snmp --json report.json --md report.md
+python3 GBScanner_terminal.py 192.168.1.0/24 --cli --profile standard --snmp --json report.json --md report.md
 
 # Ping trực tiếp địa chỉ IP / hostname (hoặc chạy liên tục với --ping-count 0)
-python3 gbscanner.py --ping 8.8.8.8 --ping-count 4 --ping-interval 1.0
-python3 gbscanner.py --ping 192.168.1.1 --ping-count 0 --json ping.json
+python3 GBScanner_terminal.py --ping 8.8.8.8 --ping-count 4 --ping-interval 1.0
+python3 GBScanner_terminal.py --ping 192.168.1.1 --ping-count 0 --json ping.json
 
 # Quét nhanh một dải nhỏ với cổng tùy chỉnh
-python3 gbscanner.py 192.168.1.1-50 --cli --ports 22,80,443,502,1883,3389,8080
+python3 GBScanner_terminal.py 192.168.1.1-50 --cli --ports 22,80,443,502,1883,3389,8080
 
-# Quét các Modbus TCP Slave đang online trong subnet (hoặc theo dải Unit ID)
-python3 gbscanner.py --modbus-scan-tcp 192.168.1.0/24 --mb-port 502 --mb-units 1 --json mb_slaves.json
-python3 gbscanner.py --modbus-scan-tcp 192.168.1.50 --mb-port 502 --mb-units 1-32
+# Quét & giả lập Modbus TCP / RTU
+python3 GBScanner_terminal.py --modbus-scan-tcp 192.168.1.0/24 --mb-port 502 --mb-units 1 --json mb_slaves.json
+python3 GBScanner_terminal.py --modbus-scan-rtu COM3 --mb-baud 9600 --mb-units 1-32
+python3 GBScanner_terminal.py --modbus-sim-tcp 0.0.0.0 --mb-port 502 --mb-unit 1 --mb-sim-pattern sine --mb-qty 20
 
-# Quét các Modbus RTU Slave đang online trên cổng COM theo dải Slave ID
-python3 gbscanner.py --modbus-scan-rtu COM3 --mb-baud 9600 --mb-units 1-32
+# MQTT 3.1.1 & MQTT 5.0 (Broker Scan, Sub/Pub kèm Properties, Dual Mini Broker)
+python3 GBScanner_terminal.py --mqtt-scan 192.168.1.0/24 --mqtt-version auto --json mqtt_brokers.json
+python3 GBScanner_terminal.py --mqtt-sub 192.168.1.50 --mqtt-version 5.0 --mqtt-topic "factory/#"
+python3 GBScanner_terminal.py --mqtt-pub 192.168.1.50 --mqtt-version 5.0 --mqtt-topic "factory/temp" --mqtt-content-type application/json --mqtt-msg-expiry 60 --mqtt-user-prop "site=A1,unit=C"
+python3 GBScanner_terminal.py --mqtt-broker 0.0.0.0 --mqtt-port 1883
 
-# Giả lập Modbus TCP Slave (bind 0.0.0.0:502 cho máy khác kết nối đọc/ghi)
-python3 gbscanner.py --modbus-sim-tcp 0.0.0.0 --mb-port 502 --mb-unit 1 --mb-sim-hr "0=100,1=250,2=-50,10-15=500" --mb-sim-coils "0=1,2=1"
-# Giả lập Modbus TCP Slave với sóng sine tự động biến thiên
-python3 gbscanner.py --modbus-sim-tcp 0.0.0.0 --mb-port 1502 --mb-unit 1 --mb-sim-pattern sine --mb-qty 20 --mb-sim-min 0 --mb-sim-max 1000
+# BACnet/IP (UDP 47808 — Discovery Who-Is, Poll, WriteProperty + Priority, Simulator)
+python3 GBScanner_terminal.py --bacnet-sim 0.0.0.0 --bacnet-port 47808 --bacnet-id 1234
+python3 GBScanner_terminal.py --bacnet-scan 255.255.255.255 --json bacnet_devices.json
+python3 GBScanner_terminal.py --bacnet-poll 127.0.0.1 --bacnet-points "AI:0,AI:1,AV:0,BI:0" --bacnet-count 5
+python3 GBScanner_terminal.py --bacnet-write 127.0.0.1 --bacnet-point AV:0 --bacnet-value 24.5 --bacnet-priority 8
 
-# Giả lập Modbus RTU Slave trên cổng COM
-python3 gbscanner.py --modbus-sim-rtu COM4 --mb-baud 9600 --mb-unit 1 --mb-sim-pattern increment --mb-qty 10
+# EtherNet/IP (ODVA CIP 44818 — ListIdentity, Logix Tag/CIP Poll & Write, PLC Simulator)
+python3 GBScanner_terminal.py --eip-sim 0.0.0.0 --eip-port 44818
+python3 GBScanner_terminal.py --eip-scan 255.255.255.255 --json eip_devices.json
+python3 GBScanner_terminal.py --eip-poll 127.0.0.1 --eip-mode tag --eip-targets "Temp_C,Pressure_Bar,Setpoint" --eip-count 5
+python3 GBScanner_terminal.py --eip-write 127.0.0.1 --eip-tag Setpoint --eip-value 60.5 --eip-dtype REAL
 
-# Quét các MQTT Broker online trong mạng LAN (TCP 1883 hoặc thêm --mqtt-tls cho 8883)
-python3 gbscanner.py --mqtt-scan 192.168.1.0/24 --mqtt-port 1883 --json mqtt_brokers.json
+# REST API Client / Mock Server & WebSocket Server Sim / Client
+python3 GBScanner_terminal.py --rest http://127.0.0.1:8080/api/data --rest-method GET --rest-count 3
+python3 GBScanner_terminal.py --rest-mock 0.0.0.0 --rest-port 8080 --rest-path /api/data --rest-pattern json_sensor
+python3 GBScanner_terminal.py --ws-sim 0.0.0.0 --ws-port 8765 --ws-path /ws --ws-auto-push
+python3 GBScanner_terminal.py --ws-client ws://127.0.0.1:8765/ws --ws-send '{"cmd":"ping"}' --ws-count 3
 
-# Kết nối MQTT Client: Subscribe tất cả topic hoặc Publish / Auto-Publish
-python3 gbscanner.py --mqtt-sub 192.168.1.50 --mqtt-port 1883 --mqtt-topic "factory/#"
-python3 gbscanner.py --mqtt-pub 192.168.1.50 --mqtt-topic "factory/temp" --mqtt-pattern json_sensor --mqtt-count 5 --mqtt-interval 1.0
+# Mở & vẽ lại đồ thị Trend từ file CSV đã ghi
+python3 GBScanner_terminal.py --trend-csv datarecord/trend_modbus_20261215_090000.csv
 
-# Chạy Mini MQTT Broker Simulator (cho phép máy/thiết bị khác kết nối thật)
-python3 gbscanner.py --mqtt-broker 0.0.0.0 --mqtt-port 1883
-python3 gbscanner.py --mqtt-broker 0.0.0.0 --mqtt-port 1883 --mqtt-require-auth --mqtt-user admin --mqtt-pass secret
-
-# Truy vấn REST API (GET/POST, Bearer/Basic/APIKey Auth, lặp polling, xuất báo cáo)
-python3 gbscanner.py --rest http://127.0.0.1:8080/api/data --rest-method GET --rest-count 3 --rest-interval 1.0 --json rest.json
-python3 gbscanner.py --rest https://api.example.com/v1/items --rest-method POST --rest-auth bearer --rest-token MY_TOKEN --rest-body '{"name":"sensor1"}'
-
-# Chạy Mock REST Server (hỗ trợ CORS cho Web App kết nối test)
-python3 gbscanner.py --rest-mock 0.0.0.0 --rest-port 8080 --rest-path /api/data --rest-pattern json_sensor --rest-delay-ms 50
-
-# Chạy WebSocket Server Simulator (cho Web App kết nối qua new WebSocket("ws://<IP>:8765/ws"))
-python3 gbscanner.py --ws-sim 0.0.0.0 --ws-port 8765 --ws-path /ws --ws-reply echo --ws-auto-push --ws-pattern json_sensor --ws-interval 1.0
-
-# Kết nối WebSocket Client tới ws:// hoặc wss:// server
-python3 gbscanner.py --ws-client ws://127.0.0.1:8765/ws --ws-send '{"cmd":"ping"}' --ws-count 3
-
-# Mở & vẽ lại đồ thị Trend từ file CSV đã ghi (TUI tương tác hoặc thêm --cli để in ra terminal)
-python3 gbscanner.py --trend-csv datarecord/trend_modbus_20261215_090000.csv
-python3 gbscanner.py --trend-csv datarecord/trend_modbus_20261215_090000.csv --cli --trend-style area
-
-# Khởi chạy bản Web UI hiện đại trên trình duyệt (local hoặc LAN 0.0.0.0)
-python3 gbscanner.py --web --web-port 8888 --web-open
-python3 gbscanner.py --web 0.0.0.0 --web-port 8888 --lang en
-
-# Chạy TUI với ngôn ngữ tiếng Anh hoặc tiếng Việt
-python3 gbscanner.py --lang en
-python3 gbscanner.py --lang vi
+# Khởi chạy bản Web UI từ dòng lệnh (bind LAN 0.0.0.0 hoặc chọn ngôn ngữ EN/VI)
+python3 GBScanner_terminal.py --web 0.0.0.0 --web-port 8888 --web-open --lang vi
 ```
 
 ## Điều khiển bằng Menu số trong TUI (không cần phím chữ cái)
 
 | Phím | Chức năng |
 |---|---|
-| `1`..`9` ở **Main Menu** | `[1]` Network Scan · `[2]` Ping IP/Host · `[3]` Modbus Tools ▸ · `[4]` MQTT Tools ▸ · `[5]` REST API ▸ · `[6]` WebSocket ▸ · `[7]` Trend CSV Viewer · `[8]` Hardware & NICs ▸ · `[9]` Help |
+| `1`..`9` ở **Main Menu** | `[1]` Network Scan · `[2]` Ping IP/Host · `[3]` Modbus Tools ▸ · `[4]` MQTT Tools ▸ · `[5]` REST API ▸ · `[6]` WebSocket ▸ · `[7]` BACnet/IP ▸ · `[8]` EtherNet/IP ▸ · `[9]` System & Tools ▸ |
 | `1`..`3` ở **Modbus Sub-menu** | `[1]` Modbus Poller · `[2]` Modbus Slave Scan · `[3]` Modbus Slave Simulator |
-| `1`..`3` ở **MQTT Sub-menu** | `[1]` MQTT Broker Scan · `[2]` MQTT Client (Sub/Pub) · `[3]` Mini MQTT Broker Simulator |
+| `1`..`3` ở **MQTT Sub-menu** | `[1]` MQTT Broker Scan · `[2]` MQTT Client (3.1.1 & 5.0) · `[3]` Dual Mini MQTT Broker |
 | `1`..`2` ở **REST API Sub-menu** | `[1]` REST API Client · `[2]` Mock REST Server |
 | `1`..`2` ở **WebSocket Sub-menu** | `[1]` WebSocket Server Simulator · `[2]` WebSocket Client |
-| `1`..`2` ở **Hardware Sub-menu** | `[1]` Network Cards · `[2]` USB Ports |
+| `1`..`3` ở **BACnet/IP Sub-menu** | `[1]` Device Discovery (Who-Is) · `[2]` Read / Poll / Write Points · `[3]` BACnet Device Simulator |
+| `1`..`3` ở **EtherNet/IP Sub-menu** | `[1]` Device Discovery (ListIdentity) · `[2]` Tag / CIP Poller & Write · `[3]` EtherNet/IP PLC Simulator |
+| `1`..`4` ở **System & Tools** | `[1]` Trend CSV Viewer · `[2]` Network Cards · `[3]` USB Ports · `[4]` Help / Language (EN / VI) |
 | `1`..`9` ở **Live Trend / CSV View** | `[1]` Lọc kênh · `[2]` Start/Stop REC CSV (hoặc OpenCSV) · `[3]` Pause (hoặc FitALL) · `[4]` Window (`60..1000/ALL`) · `[5]` Style (`LINE/AREA/SMOOTH/BRAILLE`) · `[6]` Y-Scale · `[7]` Bật/tắt kênh · `[8]` Scale/All ON · `[9]` Clear/Reload · `←/→` Pan |
-| `1`..`9` ở các màn hình con | Chọn trực tiếp chức năng theo đúng số hiển thị trên thanh menu bên dưới |
 | `0` hoặc `Esc` | Quay lại menu trước (hoặc thoát ở Main Menu) |
 | `↑` / `↓`, `PgUp` / `PgDn` | Chọn mục trong danh sách & cuộn khung chi tiết |
-| `←` / `→` | Đổi tùy chọn trong form cài đặt (hoặc giảm/tăng giá trị thanh ghi trong Modbus Sim) |
-| `Enter` | Xác nhận / Mở mục đang chọn |
-| `Ctrl+C` | Thoát nhanh chương trình |
+| `←` / `→` | Đổi ngôn ngữ `EN / VI` ở Main Menu, đổi tùy chọn cài đặt, tăng/giảm giá trị Sim |
+| `Enter` / `Ctrl+C` | Xác nhận / Thoát nhanh chương trình |
 
 ## Kiểm thử
 

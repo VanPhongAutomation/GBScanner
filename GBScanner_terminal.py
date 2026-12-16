@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""GBScanner — Single-File Portable Cross-Platform Network, Interface & USB Scanner (Zero Dependencies)."""
+"""GBScanner_terminal — Single-File Portable Cross-Platform Terminal Suite (Zero Dependencies)."""
 
 from __future__ import annotations
 
@@ -14903,6 +14903,7 @@ canvas.trend-canvas{width:100%;height:100%;display:block;cursor:crosshair}
         <button id="btn-lang-en" class="active" onclick="setLang('en')">EN</button>
         <button id="btn-lang-vi" onclick="setLang('vi')">VI</button>
       </div>
+      <button class="btn danger sm" id="btn-shutdown" onclick="shutdownServer()" title="Stop GBScanner Web Server">⏻ <span data-i18n="btn_quit_srv">Stop</span></button>
     </div>
   </header>
 
@@ -15499,7 +15500,8 @@ const I18N={
     lbl_timeout:'Timeout (s)',btn_start_scan:'Start Scan',btn_stop:'Stop',btn_start:'Start',btn_clear:'Clear',
     lbl_discovered_hosts:'Discovered Hosts',lbl_host_detail:'Host Inspector',lbl_ip_host:'IP / Hostname',
     lbl_count_zero:'Count (0 = Continuous)',lbl_interval:'Interval (s)',btn_open_trend:'Open in Live Trend',
-    btn_start_rec:'Start REC (CSV)',btn_stop_rec:'Stop REC',lbl_csv_viewer:'Recorded CSV Files (datarecord/)'
+    btn_start_rec:'Start REC (CSV)',btn_stop_rec:'Stop REC',lbl_csv_viewer:'Recorded CSV Files (datarecord/)',
+    btn_quit_srv:'Stop'
   },
   vi:{
     sec_network:'Mạng & Quét IP',sec_industrial:'Công nghiệp & IoT',sec_web:'Giao thức Web',sec_analytics:'Phân tích & Phần cứng',
@@ -15510,7 +15512,8 @@ const I18N={
     lbl_timeout:'Timeout (giây)',btn_start_scan:'Bắt đầu quét',btn_stop:'Dừng',btn_start:'Chạy',btn_clear:'Xóa',
     lbl_discovered_hosts:'Thiết bị phát hiện',lbl_host_detail:'Chi tiết thiết bị',lbl_ip_host:'Địa chỉ IP / Hostname',
     lbl_count_zero:'Số gói (0 = Liên tục)',lbl_interval:'Chu kỳ (giây)',btn_open_trend:'Mở đồ thị Live Trend',
-    btn_start_rec:'Ghi CSV (REC)',btn_stop_rec:'Dừng ghi CSV',lbl_csv_viewer:'Danh sách file CSV đã ghi (datarecord/)'
+    btn_start_rec:'Ghi CSV (REC)',btn_stop_rec:'Dừng ghi CSV',lbl_csv_viewer:'Danh sách file CSV đã ghi (datarecord/)',
+    btn_quit_srv:'Tắt App'
   }
 };
 let curLang='en', curTab='scan', scanNodes=[], selHostIp=null, restRecords=[];
@@ -16259,10 +16262,22 @@ async function pollLoop(){
   }catch(_){}
 }
 
+let pollTimerId=null;
+async function shutdownServer(){
+  const msg=curLang==='vi'?'Dừng GBScanner Web Server ngay bây giờ?':'Stop GBScanner Web Server now?';
+  if(!confirm(msg))return;
+  if(pollTimerId)clearInterval(pollTimerId);
+  try{await fetch('/api/shutdown',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});}catch(_){}
+  document.body.innerHTML=`<div style="display:flex;height:100vh;align-items:center;justify-content:center;flex-direction:column;gap:14px;background:#0a0f1c;color:#e2e8f0;font-family:system-ui,sans-serif">
+    <div style="font-size:44px">⏻</div>
+    <h2 style="margin:0">${curLang==='vi'?'GBScanner Web Server đã dừng':'GBScanner Web Server Stopped'}</h2>
+    <p style="color:#94a3b8;margin:0">${curLang==='vi'?'Bạn có thể đóng tab trình duyệt này an toàn.':'You can safely close this browser tab.'}</p>
+  </div>`;
+}
 (async()=>{
   try{const st=await getApi('/api/state');setLang(st.lang||'en');}catch(_){}
   await pollLoop();
-  setInterval(pollLoop,900);
+  pollTimerId=setInterval(pollLoop,900);
 })();
 </script>
 </body>
@@ -17813,6 +17828,7 @@ class GBScannerWebServer:
         if self._running:
             return
         state = self.state
+        server_ref = self
 
         class _Handler(http.server.BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
@@ -18163,6 +18179,9 @@ class GBScannerWebServer:
                             state.trend_source = "csv"
                             state.trend_session = session
                         self._send_json(200, state.get_trend_data(window=0))
+                    elif p == "/api/shutdown":
+                        self._send_json(200, {"ok": True, "message": "Shutting down GBScanner Web Server..."})
+                        threading.Timer(0.15, server_ref.stop).start()
                     else:
                         self._send_json(404, {"error": f"Unknown endpoint: {p}"})
                 except Exception as exc:
@@ -18188,6 +18207,84 @@ class GBScannerWebServer:
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=1.5)
         self._thread = None
+
+
+def launch_web_app(
+    bind_ip: str = "127.0.0.1",
+    port: int = 8888,
+    lang: str = "en",
+    open_browser: bool = True,
+    quiet: bool = False,
+) -> int:
+    """Launch GBScanner Web UI with smart port reuse/fallback and browser auto-open."""
+    import urllib.request
+    import webbrowser
+
+    probe_host = "127.0.0.1" if bind_ip in ("0.0.0.0", "") else bind_ip
+    # If GBScanner Web UI is already running on the requested port, just open it in the browser
+    if port > 0:
+        try:
+            url_existing = f"http://{probe_host}:{port}"
+            with urllib.request.urlopen(f"{url_existing}/api/state", timeout=0.4) as resp:
+                if resp.status == 200:
+                    data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                    if data.get("app_name") == __app_name__:
+                        if not quiet:
+                            print(f"{__app_name__} Web UI is already running at {url_existing}")
+                        if open_browser:
+                            try:
+                                webbrowser.open(url_existing)
+                            except Exception:
+                                pass
+                        return 0
+        except Exception:
+            pass
+
+    web_srv: Optional[GBScannerWebServer] = None
+    last_err: Optional[Exception] = None
+    candidates = [port] + ([port + i for i in range(1, 21) if port + i <= 65535] + [0] if port > 0 else [])
+    for p in candidates:
+        try:
+            cand = GBScannerWebServer(bind_ip=bind_ip, port=p, lang=lang)
+            cand.start()
+            web_srv = cand
+            break
+        except OSError as exc:
+            last_err = exc
+            continue
+    if web_srv is None:
+        if not quiet:
+            print(f"Error: Unable to start Web UI server: {last_err}")
+        return 2
+
+    host, bound_port = web_srv.bound_address
+    local_url = f"http://{'127.0.0.1' if host == '0.0.0.0' else host}:{bound_port}"
+    if not quiet:
+        print()
+        print(f"=== {__app_name__} v{__version__} | Web UI Server ({lang.upper()}) ===")
+        print(f"  Local URL : {local_url}")
+        if host == "0.0.0.0":
+            lan_ips = [i.ip for i in detect_local_interfaces() if not i.is_loopback]
+            if lan_ips:
+                print(f"  LAN URLs  : {', '.join(f'http://{ip}:{bound_port}' for ip in lan_ips[:4])}")
+        print("  Click 'Stop Server' in Web UI or press Ctrl+C to stop...")
+        print()
+
+    if open_browser:
+        try:
+            webbrowser.open(local_url)
+        except Exception:
+            pass
+
+    try:
+        while web_srv.is_running:
+            time.sleep(0.25)
+    except KeyboardInterrupt:
+        if not quiet:
+            print("\nStopping GBScanner Web UI Server...")
+    finally:
+        web_srv.stop()
+    return 0
 
 # === tui.py ===
 """Cross-platform zero-dependency interactive ANSI TUI for GBScanner."""
@@ -30897,45 +30994,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         return run_eip_sim_cli(args)
 
     if args.web is not None:
-        try:
-            web_srv = GBScannerWebServer(
-                bind_ip=args.web,
-                port=args.web_port,
-                lang=args.lang,
-            )
-            web_srv.start()
-        except (ValueError, OSError) as exc:
-            print(f"Error: {exc}", file=sys.stderr)
-            return 2
-
-        host, bound_port = web_srv.bound_address
-        local_url = f"http://{'127.0.0.1' if host == '0.0.0.0' else host}:{bound_port}"
-        print()
-        print(f"=== {__app_name__} v{__version__} | Web UI Server ({args.lang.upper()}) ===")
-        print(f"  Local URL : {local_url}")
-        if host == "0.0.0.0":
-            lan_ips = [i.ip for i in detect_local_interfaces() if not i.is_loopback]
-            if lan_ips:
-                print(f"  LAN URLs  : {', '.join(f'http://{ip}:{bound_port}' for ip in lan_ips[:4])}")
-        print("  Press Ctrl+C to stop...")
-        print()
-
-        if args.web_open:
-            try:
-                import webbrowser
-
-                webbrowser.open(local_url)
-            except Exception:
-                pass
-
-        try:
-            while web_srv.is_running:
-                time.sleep(0.25)
-        except KeyboardInterrupt:
-            print("\nStopping GBScanner Web UI Server...")
-        finally:
-            web_srv.stop()
-        return 0
+        return launch_web_app(
+            bind_ip=args.web,
+            port=args.web_port,
+            lang=args.lang,
+            open_browser=args.web_open,
+            quiet=False,
+        )
 
     if args.trend_csv:
         try:

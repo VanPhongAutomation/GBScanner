@@ -125,7 +125,7 @@ from .targets import PORT_PRESETS, detect_local_interfaces, parse_ports_spec, pa
 from .trend import TREND_STYLES, load_trend_from_csv, render_trend_chart
 from .tui import ScannerTUI, strip_ansi
 from .usb import export_usb_json, export_usb_markdown, scan_usb_ports
-from .web_server import GBScannerWebServer
+from .web_server import GBScannerWebServer, launch_web_app
 from .websocket import (
     WS_REPLY_MODES,
     WS_SIM_PATTERNS,
@@ -1947,45 +1947,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         return run_eip_sim_cli(args)
 
     if args.web is not None:
-        try:
-            web_srv = GBScannerWebServer(
-                bind_ip=args.web,
-                port=args.web_port,
-                lang=args.lang,
-            )
-            web_srv.start()
-        except (ValueError, OSError) as exc:
-            print(f"Error: {exc}", file=sys.stderr)
-            return 2
-
-        host, bound_port = web_srv.bound_address
-        local_url = f"http://{'127.0.0.1' if host == '0.0.0.0' else host}:{bound_port}"
-        print()
-        print(f"=== {__app_name__} v{__version__} | Web UI Server ({args.lang.upper()}) ===")
-        print(f"  Local URL : {local_url}")
-        if host == "0.0.0.0":
-            lan_ips = [i.ip for i in detect_local_interfaces() if not i.is_loopback]
-            if lan_ips:
-                print(f"  LAN URLs  : {', '.join(f'http://{ip}:{bound_port}' for ip in lan_ips[:4])}")
-        print("  Press Ctrl+C to stop...")
-        print()
-
-        if args.web_open:
-            try:
-                import webbrowser
-
-                webbrowser.open(local_url)
-            except Exception:
-                pass
-
-        try:
-            while web_srv.is_running:
-                time.sleep(0.25)
-        except KeyboardInterrupt:
-            print("\nStopping GBScanner Web UI Server...")
-        finally:
-            web_srv.stop()
-        return 0
+        return launch_web_app(
+            bind_ip=args.web,
+            port=args.web_port,
+            lang=args.lang,
+            open_browser=args.web_open,
+            quiet=False,
+        )
 
     if args.trend_csv:
         try:

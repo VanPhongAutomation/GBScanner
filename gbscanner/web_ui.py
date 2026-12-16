@@ -126,6 +126,7 @@ canvas.trend-canvas{width:100%;height:100%;display:block;cursor:crosshair}
         <button id="btn-lang-en" class="active" onclick="setLang('en')">EN</button>
         <button id="btn-lang-vi" onclick="setLang('vi')">VI</button>
       </div>
+      <button class="btn danger sm" id="btn-shutdown" onclick="shutdownServer()" title="Stop GBScanner Web Server">⏻ <span data-i18n="btn_quit_srv">Stop</span></button>
     </div>
   </header>
 
@@ -722,7 +723,8 @@ const I18N={
     lbl_timeout:'Timeout (s)',btn_start_scan:'Start Scan',btn_stop:'Stop',btn_start:'Start',btn_clear:'Clear',
     lbl_discovered_hosts:'Discovered Hosts',lbl_host_detail:'Host Inspector',lbl_ip_host:'IP / Hostname',
     lbl_count_zero:'Count (0 = Continuous)',lbl_interval:'Interval (s)',btn_open_trend:'Open in Live Trend',
-    btn_start_rec:'Start REC (CSV)',btn_stop_rec:'Stop REC',lbl_csv_viewer:'Recorded CSV Files (datarecord/)'
+    btn_start_rec:'Start REC (CSV)',btn_stop_rec:'Stop REC',lbl_csv_viewer:'Recorded CSV Files (datarecord/)',
+    btn_quit_srv:'Stop'
   },
   vi:{
     sec_network:'Mạng & Quét IP',sec_industrial:'Công nghiệp & IoT',sec_web:'Giao thức Web',sec_analytics:'Phân tích & Phần cứng',
@@ -733,7 +735,8 @@ const I18N={
     lbl_timeout:'Timeout (giây)',btn_start_scan:'Bắt đầu quét',btn_stop:'Dừng',btn_start:'Chạy',btn_clear:'Xóa',
     lbl_discovered_hosts:'Thiết bị phát hiện',lbl_host_detail:'Chi tiết thiết bị',lbl_ip_host:'Địa chỉ IP / Hostname',
     lbl_count_zero:'Số gói (0 = Liên tục)',lbl_interval:'Chu kỳ (giây)',btn_open_trend:'Mở đồ thị Live Trend',
-    btn_start_rec:'Ghi CSV (REC)',btn_stop_rec:'Dừng ghi CSV',lbl_csv_viewer:'Danh sách file CSV đã ghi (datarecord/)'
+    btn_start_rec:'Ghi CSV (REC)',btn_stop_rec:'Dừng ghi CSV',lbl_csv_viewer:'Danh sách file CSV đã ghi (datarecord/)',
+    btn_quit_srv:'Tắt App'
   }
 };
 let curLang='en', curTab='scan', scanNodes=[], selHostIp=null, restRecords=[];
@@ -1482,10 +1485,22 @@ async function pollLoop(){
   }catch(_){}
 }
 
+let pollTimerId=null;
+async function shutdownServer(){
+  const msg=curLang==='vi'?'Dừng GBScanner Web Server ngay bây giờ?':'Stop GBScanner Web Server now?';
+  if(!confirm(msg))return;
+  if(pollTimerId)clearInterval(pollTimerId);
+  try{await fetch('/api/shutdown',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});}catch(_){}
+  document.body.innerHTML=`<div style="display:flex;height:100vh;align-items:center;justify-content:center;flex-direction:column;gap:14px;background:#0a0f1c;color:#e2e8f0;font-family:system-ui,sans-serif">
+    <div style="font-size:44px">⏻</div>
+    <h2 style="margin:0">${curLang==='vi'?'GBScanner Web Server đã dừng':'GBScanner Web Server Stopped'}</h2>
+    <p style="color:#94a3b8;margin:0">${curLang==='vi'?'Bạn có thể đóng tab trình duyệt này an toàn.':'You can safely close this browser tab.'}</p>
+  </div>`;
+}
 (async()=>{
   try{const st=await getApi('/api/state');setLang(st.lang||'en');}catch(_){}
   await pollLoop();
-  setInterval(pollLoop,900);
+  pollTimerId=setInterval(pollLoop,900);
 })();
 </script>
 </body>
