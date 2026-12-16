@@ -221,18 +221,26 @@ class GBScannerWebState:
         self.trend_mb_signed: bool = False
         self.trend_mb_scale: float = 1.0
         self._last_sim_sample_ts: float = 0.0
+        self._cached_ifaces: List[Dict[str, Any]] = []
+        self._cached_serial_ports: List[Dict[str, Any]] = []
+        self._last_hw_cache_ts: float = 0.0
 
     # --- Overview ---
 
     def overview(self) -> Dict[str, Any]:
-        ifaces = detect_local_interfaces(include_loopback=False)
+        now = time.monotonic()
+        if not self._cached_ifaces or (now - self._last_hw_cache_ts) >= 15.0:
+            ifaces = detect_local_interfaces(include_loopback=False)
+            self._cached_ifaces = [dict(i.__dict__) for i in ifaces]
+            self._cached_serial_ports = list_serial_ports()
+            self._last_hw_cache_ts = now
         return {
             "app_name": __app_name__,
             "version": __version__,
             "lang": self.lang,
             "record_dir": os.path.abspath(self.record_dir),
-            "interfaces": [dict(i.__dict__) for i in ifaces],
-            "serial_ports": list_serial_ports(),
+            "interfaces": list(self._cached_ifaces),
+            "serial_ports": list(self._cached_serial_ports),
             "running": {
                 "scan": self.scanning,
                 "ping": self.ping_running,

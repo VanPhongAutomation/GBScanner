@@ -24,6 +24,21 @@ from . import __app_name__, __version__
 from .models import HttpInfo, PingResult, PingSample, PortResult, SnmpInfo, TlsCertInfo, UpnpInfo
 from .oui import normalize_mac
 
+
+def _probe_win_no_window_kwargs() -> Dict[str, object]:
+    """Prevent flashing CMD windows when running ping/arp from windowless Windows executables."""
+    if platform.system() != "Windows":
+        return {}
+    kw: Dict[str, object] = {
+        "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+    }
+    if hasattr(subprocess, "STARTUPINFO"):
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 0x00000001)
+        si.wShowWindow = 0  # SW_HIDE
+        kw["startupinfo"] = si
+    return kw
+
 WELL_KNOWN_SERVICES: Dict[int, str] = {
     20: "ftp-data",
     21: "ftp",
@@ -214,6 +229,7 @@ def ping_host(ip: str, timeout_sec: float = 0.8) -> Tuple[bool, Optional[float],
             timeout=proc_timeout,
             encoding="utf-8",
             errors="ignore",
+            **_probe_win_no_window_kwargs(),
         )
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         if proc.returncode == 0:
@@ -414,6 +430,7 @@ def read_arp_table() -> Dict[str, str]:
                 timeout=2.0,
                 encoding="utf-8",
                 errors="ignore",
+                **_probe_win_no_window_kwargs(),
             )
             if proc.returncode == 0:
                 for line in proc.stdout.splitlines():
@@ -436,6 +453,7 @@ def read_arp_table() -> Dict[str, str]:
                 timeout=2.5,
                 encoding="utf-8",
                 errors="ignore",
+                **_probe_win_no_window_kwargs(),
             )
             if proc.returncode == 0:
                 for line in proc.stdout.splitlines():
