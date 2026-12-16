@@ -11,6 +11,37 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import __app_name__, __version__
+from .bacnet import (
+    BACNET_DEFAULT_PORT,
+    BACNET_SIM_PATTERNS,
+    BacnetSimDevice,
+    bacnet_parse_object_ref,
+    bacnet_read_object_list,
+    bacnet_write_property,
+    discover_bacnet_devices,
+    export_bacnet_poll_csv,
+    export_bacnet_poll_json,
+    export_bacnet_poll_markdown,
+    export_bacnet_scan_csv,
+    export_bacnet_scan_json,
+    export_bacnet_scan_markdown,
+    poll_bacnet_points,
+)
+from .ethernet_ip import (
+    CIP_TYPE_CODES,
+    EIP_DEFAULT_PORT,
+    EIP_SIM_PATTERNS,
+    EipClient,
+    EipSimDevice,
+    discover_eip_devices,
+    export_eip_poll_csv,
+    export_eip_poll_json,
+    export_eip_poll_markdown,
+    export_eip_scan_csv,
+    export_eip_scan_json,
+    export_eip_scan_markdown,
+    poll_eip_targets,
+)
 from .interfaces import (
     export_interfaces_json,
     export_interfaces_markdown,
@@ -45,6 +76,15 @@ from .modbus import (
     validate_modbus_params,
 )
 from .models import (
+    BacnetDeviceEntry,
+    BacnetObjectPoint,
+    BacnetPollResult,
+    BacnetPollSample,
+    BacnetScanResult,
+    EipDeviceEntry,
+    EipPollResult,
+    EipPollSample,
+    EipScanResult,
     HostNode,
     ModbusPollResult,
     ModbusPollSample,
@@ -72,6 +112,7 @@ from .models import (
 )
 from .mqtt import (
     MQTT_SIM_PATTERNS,
+    MQTT_VERSIONS,
     MiniMqttBroker,
     MqttAutoPublisher,
     MqttClient,
@@ -82,6 +123,7 @@ from .mqtt import (
     export_mqtt_scan_json,
     export_mqtt_scan_markdown,
     parse_mqtt_topics_spec,
+    parse_mqtt_user_props,
     scan_mqtt_brokers,
 )
 from .probes import (
@@ -531,7 +573,9 @@ class ScannerTUI:
         workers: int = 96,
         do_snmp: bool = False,
         initial_trend_csv: Optional[str] = None,
+        lang: str = "en",
     ) -> None:
+        self.lang: str = "vi" if str(lang).strip().lower() == "vi" else "en"
         self.scanner = IPScanner()
         self.interfaces: List[NetworkInterface] = detect_local_interfaces()
         self.target_spec: str = initial_target or (
@@ -687,6 +731,7 @@ class ScannerTUI:
         # MQTT Broker Scanner view state
         self.mqtt_scan_target: str = self.target_spec or "127.0.0.1"
         self.mqtt_scan_port: int = 1883
+        self.mqtt_scan_version: str = "auto"
         self.mqtt_scan_tls: bool = False
         self.mqtt_scan_tls_verify: bool = False
         self.mqtt_scan_user: str = ""
@@ -710,6 +755,10 @@ class ScannerTUI:
         # MQTT Client (Sub / Pub / Auto-Publish) view state
         self.mqtt_cli_host: str = "127.0.0.1"
         self.mqtt_cli_port: int = 1883
+        self.mqtt_cli_version: str = "auto"
+        self.mqtt_cli_content_type: str = ""
+        self.mqtt_cli_msg_expiry: int = 0
+        self.mqtt_cli_user_props: str = ""
         self.mqtt_cli_tls: bool = False
         self.mqtt_cli_tls_verify: bool = False
         self.mqtt_cli_id: str = ""
@@ -758,6 +807,115 @@ class ScannerTUI:
         # REST API & WebSocket Sub-menu cursors
         self.rest_menu_cursor: int = 0
         self.ws_menu_cursor: int = 0
+        self.bac_menu_cursor: int = 0
+        self.eip_menu_cursor: int = 0
+
+        # BACnet/IP Discovery / Poll / Simulator state
+        self.bac_scan_target: str = "255.255.255.255"
+        self.bac_scan_port: int = BACNET_DEFAULT_PORT
+        self.bac_scan_timeout: float = 2.0
+        self.bac_scan_low: str = ""
+        self.bac_scan_high: str = ""
+        self.bac_scan_enrich: bool = True
+        self.bac_scan_setup_cursor: int = 0
+        self.bac_scan_origin: str = "bacnet_menu"
+        self.bac_scan_form: dict = {}
+        self._sync_bac_scan_form()
+        self.bac_scan_result: Optional[BacnetScanResult] = None
+        self.bac_scanning: bool = False
+        self.bac_scan_cancel: Optional[threading.Event] = None
+        self.bac_scan_thread: Optional[threading.Thread] = None
+        self.bac_scan_idx: int = 0
+        self.bac_scan_list_scroll: int = 0
+        self.bac_scan_detail_scroll: int = 0
+        self.bac_scan_objects: Dict[int, List[BacnetObjectPoint]] = {}
+
+        self.bac_poll_ip: str = "127.0.0.1"
+        self.bac_poll_port: int = BACNET_DEFAULT_PORT
+        self.bac_poll_points: str = "AI:0, AI:1, AV:0, BI:0"
+        self.bac_poll_interval: float = 1.0
+        self.bac_poll_count: int = 0
+        self.bac_poll_timeout: float = 1.5
+        self.bac_poll_setup_cursor: int = 0
+        self.bac_poll_origin: str = "bacnet_menu"
+        self.bac_poll_form: dict = {}
+        self._sync_bac_poll_form()
+        self.bac_poll_result: Optional[BacnetPollResult] = None
+        self.bac_polling: bool = False
+        self.bac_poll_cancel: Optional[threading.Event] = None
+        self.bac_poll_thread: Optional[threading.Thread] = None
+        self.bac_poll_idx: int = 0
+        self.bac_poll_list_scroll: int = 0
+        self.bac_poll_detail_scroll: int = 0
+        self.bac_poll_prompt: bool = False
+        self.bac_poll_prompt_buf: str = ""
+
+        self.bac_sim_bind: str = "0.0.0.0"
+        self.bac_sim_port: int = BACNET_DEFAULT_PORT
+        self.bac_sim_dev_id: int = 1234
+        self.bac_sim_name: str = "GBScanner-HVAC-Sim"
+        self.bac_sim_pattern: str = "sine"
+        self.bac_sim_interval: float = 0.8
+        self.bac_sim_setup_cursor: int = 0
+        self.bac_sim_origin: str = "bacnet_menu"
+        self.bac_sim_form: dict = {}
+        self._sync_bac_sim_form()
+        self.bac_sim_device: Optional[BacnetSimDevice] = None
+        self.bac_sim_pt_idx: int = 0
+        self.bac_sim_prompt: bool = False
+        self.bac_sim_prompt_buf: str = ""
+
+        # EtherNet/IP Discovery / Poll / Simulator state
+        self.eip_scan_target: str = "255.255.255.255"
+        self.eip_scan_port: int = EIP_DEFAULT_PORT
+        self.eip_scan_timeout: float = 2.0
+        self.eip_scan_setup_cursor: int = 0
+        self.eip_scan_origin: str = "eip_menu"
+        self.eip_scan_form: dict = {}
+        self._sync_eip_scan_form()
+        self.eip_scan_result: Optional[EipScanResult] = None
+        self.eip_scanning: bool = False
+        self.eip_scan_cancel: Optional[threading.Event] = None
+        self.eip_scan_thread: Optional[threading.Thread] = None
+        self.eip_scan_idx: int = 0
+        self.eip_scan_list_scroll: int = 0
+        self.eip_scan_detail_scroll: int = 0
+
+        self.eip_poll_ip: str = "127.0.0.1"
+        self.eip_poll_port: int = EIP_DEFAULT_PORT
+        self.eip_poll_mode: str = "tag"
+        self.eip_poll_targets: str = "Temp_C, Pressure_Bar, Speed_RPM, Setpoint"
+        self.eip_poll_slot: str = ""
+        self.eip_poll_interval: float = 1.0
+        self.eip_poll_count: int = 0
+        self.eip_poll_timeout: float = 2.0
+        self.eip_poll_setup_cursor: int = 0
+        self.eip_poll_origin: str = "eip_menu"
+        self.eip_poll_form: dict = {}
+        self._sync_eip_poll_form()
+        self.eip_poll_result: Optional[EipPollResult] = None
+        self.eip_polling: bool = False
+        self.eip_poll_cancel: Optional[threading.Event] = None
+        self.eip_poll_thread: Optional[threading.Thread] = None
+        self.eip_poll_idx: int = 0
+        self.eip_poll_list_scroll: int = 0
+        self.eip_poll_detail_scroll: int = 0
+        self.eip_poll_prompt: bool = False
+        self.eip_poll_prompt_buf: str = ""
+
+        self.eip_sim_bind: str = "0.0.0.0"
+        self.eip_sim_port: int = EIP_DEFAULT_PORT
+        self.eip_sim_name: str = "GBScanner-EIP-Sim"
+        self.eip_sim_pattern: str = "sine"
+        self.eip_sim_interval: float = 0.8
+        self.eip_sim_setup_cursor: int = 0
+        self.eip_sim_origin: str = "eip_menu"
+        self.eip_sim_form: dict = {}
+        self._sync_eip_sim_form()
+        self.eip_sim_device: Optional[EipSimDevice] = None
+        self.eip_sim_tag_idx: int = 0
+        self.eip_sim_prompt: bool = False
+        self.eip_sim_prompt_buf: str = ""
 
         # REST API Client view state
         self.rest_method: str = "GET"
@@ -882,6 +1040,15 @@ class ScannerTUI:
     def _set_status(self, msg: str) -> None:
         self.status_message = msg
         self.status_ts = time.monotonic()
+
+    def _tr(self, en_text: str, vi_text: str) -> str:
+        return en_text if self.lang == "en" else vi_text
+
+    def _toggle_lang(self) -> None:
+        self.lang = "vi" if self.lang == "en" else "en"
+        self._set_status(
+            "Language switched to English (EN)." if self.lang == "en" else "Đã chuyển giao diện sang Tiếng Việt (VI)."
+        )
 
     def _active_ports(self) -> List[int]:
         if self.custom_ports is not None:
@@ -1223,6 +1390,12 @@ class ScannerTUI:
         self._stop_rest_server()
         self._stop_ws_server()
         self._disconnect_ws_client()
+        self._stop_bac_scan()
+        self._stop_bac_poll()
+        self._stop_bac_sim()
+        self._stop_eip_scan()
+        self._stop_eip_poll()
+        self._stop_eip_sim()
 
     # --- Live Trend & CSV Recorder Controllers (All Protocols) ---
 
@@ -1272,6 +1445,14 @@ class ScannerTUI:
             return "ws_client", f"WebSocket Client Trend ({self.ws_cli_url})"
         if source == "ws_server":
             return "ws_server", f"WebSocket Server Trend ({self.ws_srv_bind_ip}:{self.ws_srv_port}{self.ws_srv_path})"
+        if source == "bacnet":
+            return "bacnet", f"BACnet/IP Poller Trend ({self.bac_poll_ip}:{self.bac_poll_port})"
+        if source == "bacnet_sim":
+            return "bacnet_sim", f"BACnet/IP Sim Trend (Dev {self.bac_sim_dev_id} @{self.bac_sim_port})"
+        if source == "eip":
+            return "eip", f"EtherNet/IP Poller Trend ({self.eip_poll_ip}:{self.eip_poll_port})"
+        if source == "eip_sim":
+            return "eip_sim", f"EtherNet/IP Sim Trend ({self.eip_sim_name} @{self.eip_sim_port})"
         return "generic", "Live Trend"
 
     def _backfill_trend_from_source(self, source: str, session: TrendSession) -> None:
@@ -1350,6 +1531,26 @@ class ScannerTUI:
                 fields = extract_numeric_fields(m.payload_text)
                 if fields:
                     session.add_sample(dict(fields), timestamp_iso=m.timestamp, mono_ts=base_m - (n - 1 - idx) * 0.2)
+        elif source == "bacnet":
+            with self._lock:
+                samples_bac = list(self.bac_poll_result.samples) if self.bac_poll_result else []
+            n = len(samples_bac)
+            for idx, s in enumerate(samples_bac):
+                vals = {k: float(v) for k, v in s.values.items() if isinstance(v, (int, float))}
+                if vals:
+                    session.add_sample(vals, timestamp_iso=s.timestamp, mono_ts=base_m - (n - 1 - idx))
+        elif source == "bacnet_sim":
+            self._sample_bacnet_sim_trend(force=True)
+        elif source == "eip":
+            with self._lock:
+                samples_eip = list(self.eip_poll_result.samples) if self.eip_poll_result else []
+            n = len(samples_eip)
+            for idx, s in enumerate(samples_eip):
+                vals = {k: float(v) for k, v in s.values.items() if isinstance(v, (int, float))}
+                if vals:
+                    session.add_sample(vals, timestamp_iso=s.timestamp, mono_ts=base_m - (n - 1 - idx))
+        elif source == "eip_sim":
+            self._sample_eip_sim_trend(force=True)
 
     def _open_trend_view(self, source: str) -> None:
         proto, title = self._trend_source_meta(source)
@@ -1447,6 +1648,46 @@ class ScannerTUI:
             for i, v in enumerate(raw_vals)
         }
         ts.add_sample(vals)
+
+    def _feed_trend_bacnet_sample(self, sample: BacnetPollSample) -> None:
+        ts = self.trend_session
+        if ts is None or self.trend_source != "bacnet":
+            return
+        vals = {k: float(v) for k, v in sample.values.items() if isinstance(v, (int, float))}
+        if vals:
+            ts.add_sample(vals, timestamp_iso=sample.timestamp)
+
+    def _sample_bacnet_sim_trend(self, force: bool = False) -> None:
+        ts = self.trend_session
+        if ts is None or self.trend_source != "bacnet_sim" or not self.bac_sim_device:
+            return
+        now = time.monotonic()
+        if not force and (now - self.trend_last_sim_ts) < 0.35:
+            return
+        self.trend_last_sim_ts = now
+        vals = self.bac_sim_device.get_numeric_snapshot()
+        if vals:
+            ts.add_sample(vals)
+
+    def _feed_trend_eip_sample(self, sample: EipPollSample) -> None:
+        ts = self.trend_session
+        if ts is None or self.trend_source != "eip":
+            return
+        vals = {k: float(v) for k, v in sample.values.items() if isinstance(v, (int, float))}
+        if vals:
+            ts.add_sample(vals, timestamp_iso=sample.timestamp)
+
+    def _sample_eip_sim_trend(self, force: bool = False) -> None:
+        ts = self.trend_session
+        if ts is None or self.trend_source != "eip_sim" or not self.eip_sim_device:
+            return
+        now = time.monotonic()
+        if not force and (now - self.trend_last_sim_ts) < 0.35:
+            return
+        self.trend_last_sim_ts = now
+        vals = self.eip_sim_device.get_numeric_snapshot()
+        if vals:
+            ts.add_sample(vals)
 
     def _feed_trend_mqtt_client_msg(self, msg: MqttMessage) -> None:
         ts = self.trend_session
@@ -1659,6 +1900,7 @@ class ScannerTUI:
         return [
             {"key": "target_spec", "section": "1. Target & Protocol", "label": "Target IP / CIDR", "kind": "text", "hint": "IP, CIDR (192.168.1.0/24), or range (192.168.1.1-50)"},
             {"key": "port", "section": "1. Target & Protocol", "label": "TCP Port", "kind": "int", "hint": "1883 (TCP) or 8883 (TLS)"},
+            {"key": "version", "section": "1. Target & Protocol", "label": "MQTT Version", "kind": "choice", "hint": "←/→ AUTO (5.0 -> 3.1.1), 5.0, or 3.1.1"},
             {"key": "use_tls", "section": "1. Target & Protocol", "label": "Use TLS / SSL", "kind": "choice", "hint": "←/→ NO (mqtt://) or YES (mqtts://)"},
             {"key": "tls_verify", "section": "1. Target & Protocol", "label": "Verify TLS Cert", "kind": "choice", "hint": "←/→ NO (allow self-signed) or YES"},
             {"key": "username", "section": "2. Auth Probe (Optional)", "label": "Username", "kind": "text", "hint": "Leave empty to test Anonymous access"},
@@ -1732,6 +1974,7 @@ class ScannerTUI:
                     timeout=timeout,
                     workers=workers,
                     check_sys=check_sys,
+                    version=self.mqtt_scan_version,
                     on_found=_on_found,
                     on_progress=_on_progress,
                     cancel_event=cancel_ev,
@@ -1753,7 +1996,10 @@ class ScannerTUI:
         self._set_status(f"Scanning MQTT brokers on {target} (port {port})...")
 
     def _cycle_mqtt_scan_field(self, key: str, step: int) -> None:
-        if key == "use_tls":
+        if key == "version":
+            idx = (MQTT_VERSIONS.index(self.mqtt_scan_version) + step) % len(MQTT_VERSIONS)
+            self.mqtt_scan_version = MQTT_VERSIONS[idx]
+        elif key == "use_tls":
             self.mqtt_scan_tls = not self.mqtt_scan_tls
             cur_p = (self.mqtt_scan_form.get("port") or "").strip()
             if self.mqtt_scan_tls and cur_p == "1883":
@@ -1815,6 +2061,8 @@ class ScannerTUI:
         self.mqtt_cli_host = sel.ip
         self.mqtt_cli_port = sel.port
         self.mqtt_cli_tls = sel.use_tls
+        if sel.protocol_version in ("5.0", "3.1.1"):
+            self.mqtt_cli_version = sel.protocol_version
         self._sync_mqtt_client_form_from_state()
         self.mqtt_cli_origin = "mqtt_scan"
         self.mqtt_cli_setup_cursor = 0
@@ -1834,6 +2082,9 @@ class ScannerTUI:
             "sub_topics": self.mqtt_cli_sub_topics,
             "pub_topic": self.mqtt_cli_pub_topic,
             "pub_payload": self.mqtt_cli_pub_payload,
+            "content_type": self.mqtt_cli_content_type,
+            "msg_expiry": str(self.mqtt_cli_msg_expiry),
+            "user_props": self.mqtt_cli_user_props,
             "min_val": str(self.mqtt_cli_min_val),
             "max_val": str(self.mqtt_cli_max_val),
             "tick": str(self.mqtt_cli_tick),
@@ -1843,6 +2094,7 @@ class ScannerTUI:
         return [
             {"key": "host", "section": "1. Broker Connection", "label": "Broker Host / IP", "kind": "text", "hint": "IP or hostname (e.g. 127.0.0.1, test.mosquitto.org)"},
             {"key": "port", "section": "1. Broker Connection", "label": "TCP Port", "kind": "int", "hint": "1883 (TCP) or 8883 (TLS)"},
+            {"key": "version", "section": "1. Broker Connection", "label": "MQTT Version", "kind": "choice", "hint": "←/→ AUTO (5.0 -> 3.1.1), 5.0, or 3.1.1"},
             {"key": "use_tls", "section": "1. Broker Connection", "label": "Use TLS / SSL", "kind": "choice", "hint": "←/→ NO or YES"},
             {"key": "tls_verify", "section": "1. Broker Connection", "label": "Verify TLS Cert", "kind": "choice", "hint": "←/→ NO (self-signed OK) or YES"},
             {"key": "client_id", "section": "1. Broker Connection", "label": "Client ID", "kind": "text", "hint": "Leave empty for auto-generated ID"},
@@ -1855,6 +2107,9 @@ class ScannerTUI:
             {"key": "pub_payload", "section": "3. Publish & Auto-Sim", "label": "Payload Template", "kind": "text", "hint": "Text or template with {val}, {seq}, {ts}"},
             {"key": "pub_qos", "section": "3. Publish & Auto-Sim", "label": "Publish QoS", "kind": "choice", "hint": "←/→ QoS 0 or QoS 1"},
             {"key": "pub_retain", "section": "3. Publish & Auto-Sim", "label": "Retain Flag", "kind": "choice", "hint": "←/→ NO or YES"},
+            {"key": "content_type", "section": "3. Publish & Auto-Sim", "label": "v5 Content-Type", "kind": "text", "hint": "MQTT 5.0 optional (e.g. application/json)"},
+            {"key": "msg_expiry", "section": "3. Publish & Auto-Sim", "label": "v5 Msg Expiry (s)", "kind": "int", "hint": "MQTT 5.0 message expiry seconds (0 = none)"},
+            {"key": "user_props", "section": "3. Publish & Auto-Sim", "label": "v5 User Props", "kind": "text", "hint": "MQTT 5.0 key=value pairs (e.g. site=A1, unit=C)"},
             {"key": "pattern", "section": "3. Publish & Auto-Sim", "label": "Auto-Pub Pattern", "kind": "choice", "hint": "←/→ static / increment / sine / random / json_sensor"},
             {"key": "min_val", "section": "3. Publish & Auto-Sim", "label": "Sim Min Value", "kind": "float", "hint": "Minimum generated value"},
             {"key": "max_val", "section": "3. Publish & Auto-Sim", "label": "Sim Max Value", "kind": "float", "hint": "Maximum generated value"},
@@ -1900,6 +2155,10 @@ class ScannerTUI:
                 tls_verify=self.mqtt_cli_tls_verify,
                 timeout=max(self.timeout, 2.0),
                 on_message=self._feed_trend_mqtt_client_msg,
+                version=self.mqtt_cli_version,
+                content_type=self.mqtt_cli_content_type,
+                message_expiry=self.mqtt_cli_msg_expiry,
+                user_properties=parse_mqtt_user_props(self.mqtt_cli_user_props),
             )
             client.connect()
             topics = parse_mqtt_topics_spec(self.mqtt_cli_sub_topics)
@@ -1932,7 +2191,10 @@ class ScannerTUI:
             return False
 
     def _cycle_mqtt_client_field(self, key: str, step: int) -> None:
-        if key == "use_tls":
+        if key == "version":
+            idx = (MQTT_VERSIONS.index(self.mqtt_cli_version) + step) % len(MQTT_VERSIONS)
+            self.mqtt_cli_version = MQTT_VERSIONS[idx]
+        elif key == "use_tls":
             self.mqtt_cli_tls = not self.mqtt_cli_tls
             cur_p = (self.mqtt_cli_form.get("port") or "").strip()
             if self.mqtt_cli_tls and cur_p == "1883":
@@ -1986,6 +2248,9 @@ class ScannerTUI:
             self.mqtt_cli_sub_topics = (self.mqtt_cli_form.get("sub_topics") or "").strip()
             self.mqtt_cli_pub_topic = (self.mqtt_cli_form.get("pub_topic") or "gbscanner/test").strip() or "gbscanner/test"
             self.mqtt_cli_pub_payload = self.mqtt_cli_form.get("pub_payload") or ""
+            self.mqtt_cli_content_type = (self.mqtt_cli_form.get("content_type") or "").strip()
+            self.mqtt_cli_msg_expiry = max(0, int((self.mqtt_cli_form.get("msg_expiry") or "0").strip() or "0"))
+            self.mqtt_cli_user_props = (self.mqtt_cli_form.get("user_props") or "").strip()
             self.mqtt_cli_min_val = min_v
             self.mqtt_cli_max_val = max_v
             self.mqtt_cli_tick = tick
@@ -3368,6 +3633,48 @@ class ScannerTUI:
         if self.mode == "ws_client":
             return self._handle_ws_client_key(key)
 
+        if self.mode == "bacnet_menu":
+            return self._handle_bacnet_menu_key(key)
+
+        if self.mode == "bacnet_scan_setup":
+            return self._handle_bacnet_scan_setup_key(key)
+
+        if self.mode == "bacnet_scan":
+            return self._handle_bacnet_scan_key(key)
+
+        if self.mode == "bacnet_poll_setup":
+            return self._handle_bacnet_poll_setup_key(key)
+
+        if self.mode == "bacnet_poll":
+            return self._handle_bacnet_poll_key(key)
+
+        if self.mode == "bacnet_sim_setup":
+            return self._handle_bacnet_sim_setup_key(key)
+
+        if self.mode == "bacnet_sim":
+            return self._handle_bacnet_sim_key(key)
+
+        if self.mode == "eip_menu":
+            return self._handle_eip_menu_key(key)
+
+        if self.mode == "eip_scan_setup":
+            return self._handle_eip_scan_setup_key(key)
+
+        if self.mode == "eip_scan":
+            return self._handle_eip_scan_key(key)
+
+        if self.mode == "eip_poll_setup":
+            return self._handle_eip_poll_setup_key(key)
+
+        if self.mode == "eip_poll":
+            return self._handle_eip_poll_key(key)
+
+        if self.mode == "eip_sim_setup":
+            return self._handle_eip_sim_setup_key(key)
+
+        if self.mode == "eip_sim":
+            return self._handle_eip_sim_key(key)
+
         if self.mode == "trend":
             return self._handle_trend_key(key)
 
@@ -3384,7 +3691,9 @@ class ScannerTUI:
             return self._handle_ping_key(key)
 
         if self.mode == "help":
-            if key in ("ESC", "ENTER", "0"):
+            if key in ("1", "LEFT", "RIGHT"):
+                self._toggle_lang()
+            elif key in ("ESC", "ENTER", "0"):
                 self.mode = self.help_origin
             return False
 
@@ -3536,16 +3845,16 @@ class ScannerTUI:
 
     def _home_menu_items(self) -> List[Tuple[str, str, str]]:
         return [
-            ("1", "Network Scan", "Quét dải IP / Subnet, cổng TCP, MAC, Banner"),
-            ("2", "Ping IP / Host", "Ping trực tiếp địa chỉ IP hoặc hostname tự gõ"),
-            ("3", "Modbus Tools  ▸", "Sub-menu: [1] Poller  [2] Scan Slaves  [3] Slave Simulator"),
-            ("4", "MQTT Tools    ▸", "Sub-menu: [1] Broker Scan  [2] Client Sub/Pub  [3] Mini Broker"),
-            ("5", "REST API      ▸", "Sub-menu: [1] REST Client (HTTP/HTTPS)  [2] Mock REST Server"),
-            ("6", "WebSocket     ▸", "Sub-menu: [1] WebSocket Server Sim  [2] WebSocket Client"),
-            ("7", "Trend CSV Viewer", "Đọc & xem lại đồ thị Trend từ file CSV (datarecord/ hoặc tùy chọn)"),
-            ("8", "Hardware & NICs ▸", "Sub-menu: [1] Network Cards  [2] USB Ports"),
-            ("9", "Help / Guide", "Hướng dẫn sử dụng & danh sách chức năng"),
-            ("0", "Exit", "Thoát GBScanner"),
+            ("1", "Network Scan", self._tr("Scan IP range / Subnet, TCP ports, MAC, Banners", "Quét dải IP / Subnet, cổng TCP, MAC, Banner")),
+            ("2", "Ping IP / Host", self._tr("Ping a specific IP address or hostname directly", "Ping trực tiếp địa chỉ IP hoặc hostname tự gõ")),
+            ("3", "Modbus Tools  ▸", self._tr("Sub-menu: [1] Poller  [2] Scan Slaves  [3] Slave Simulator", "Sub-menu: [1] Poller  [2] Scan Slaves  [3] Slave Simulator")),
+            ("4", "MQTT Tools    ▸", self._tr("MQTT 3.1.1 & 5.0: [1] Scan  [2] Client Sub/Pub  [3] Mini Broker", "MQTT 3.1.1 & 5.0: [1] Scan  [2] Client Sub/Pub  [3] Mini Broker")),
+            ("5", "REST API      ▸", self._tr("Sub-menu: [1] REST Client (HTTP/HTTPS)  [2] Mock REST Server", "Sub-menu: [1] REST Client (HTTP/HTTPS)  [2] Mock REST Server")),
+            ("6", "WebSocket     ▸", self._tr("Sub-menu: [1] WebSocket Server Sim  [2] WebSocket Client", "Sub-menu: [1] WebSocket Server Sim  [2] WebSocket Client")),
+            ("7", "BACnet/IP     ▸", self._tr("BMS/HVAC UDP/47808: [1] Who-Is Scan  [2] Poll/Write  [3] Simulator", "BMS/HVAC UDP/47808: [1] Quét Who-Is  [2] Đọc/Ghi điểm  [3] Giả lập")),
+            ("8", "EtherNet/IP   ▸", self._tr("ODVA CIP 44818: [1] ListIdentity  [2] Tag/CIP Poll  [3] Simulator", "ODVA CIP 44818: [1] Quét ListIdentity  [2] Tag/CIP  [3] Giả lập")),
+            ("9", "System & Tools▸", self._tr("Trend CSV Viewer, Network Cards, USB Ports, Help / Language (EN/VI)", "Trend CSV Viewer, Card mạng, Cổng USB, Trợ giúp / Ngôn ngữ (EN/VI)")),
+            ("0", "Exit", self._tr("Exit GBScanner", "Thoát GBScanner")),
         ]
 
     def _activate_home_menu_choice(self, num: str) -> bool:
@@ -3571,31 +3880,39 @@ class ScannerTUI:
             self.ws_menu_cursor = 0
             self.mode = "ws_menu"
         elif num == "7":
-            self._open_trend_csv_picker("home_menu")
+            self.bac_menu_cursor = 0
+            self.mode = "bacnet_menu"
         elif num == "8":
+            self.eip_menu_cursor = 0
+            self.mode = "eip_menu"
+        elif num == "9":
             self.hw_menu_cursor = 0
             self.mode = "hw_menu"
-        elif num == "9":
-            self.help_origin = "home_menu"
-            self.mode = "help"
         return False
 
     def _hw_menu_items(self) -> List[Tuple[str, str, str]]:
         return [
-            ("1", "Network Cards", "Kiểm tra trạng thái chi tiết các card mạng hiện tại (IP, MAC, Speed, RX/TX)"),
-            ("2", "USB Ports", "Quét cổng USB & thiết bị kết nối (VID:PID, Driver, COM / ttyUSB)"),
-            ("0", "Back to Main Menu", "Quay về Menu chính"),
+            ("1", "Trend CSV Viewer", self._tr("Open & replay Trend charts from CSV files (datarecord/ or custom)", "Đọc & xem lại đồ thị Trend từ file CSV (datarecord/ hoặc tùy chọn)")),
+            ("2", "Network Cards", self._tr("Inspect all local network adapters (IP, MAC, Speed, RX/TX)", "Kiểm tra trạng thái chi tiết các card mạng hiện tại (IP, MAC, Speed, RX/TX)")),
+            ("3", "USB Ports", self._tr("Scan physical USB ports & connected devices (VID:PID, Driver, COM/ttyUSB)", "Quét cổng USB & thiết bị kết nối (VID:PID, Driver, COM / ttyUSB)")),
+            ("4", "Help / Language", self._tr("User guide & switch language (English / Tiếng Việt)", "Hướng dẫn sử dụng & chuyển đổi ngôn ngữ (EN / VI)")),
+            ("0", "Back to Main Menu", self._tr("Return to Main Menu", "Quay về Menu chính")),
         ]
 
     def _activate_hw_menu_choice(self, num: str) -> bool:
         if num == "0":
             self.mode = "home_menu"
         elif num == "1":
+            self._open_trend_csv_picker("hw_menu")
+        elif num == "2":
             self._refresh_adapters()
             self.mode = "interfaces"
-        elif num == "2":
+        elif num == "3":
             self._refresh_usb()
             self.mode = "usb"
+        elif num == "4":
+            self.help_origin = "hw_menu"
+            self.mode = "help"
         return False
 
     def _handle_hw_menu_key(self, key: str) -> bool:
@@ -3603,12 +3920,14 @@ class ScannerTUI:
         if key in ("0", "ESC"):
             self.mode = "home_menu"
             return False
-        if key in ("1", "2"):
+        if key in ("1", "2", "3", "4"):
             return self._activate_hw_menu_choice(key)
         if key == "UP":
             self.hw_menu_cursor = (self.hw_menu_cursor - 1) % len(items)
         elif key in ("DOWN", "TAB"):
             self.hw_menu_cursor = (self.hw_menu_cursor + 1) % len(items)
+        elif key in ("LEFT", "RIGHT"):
+            self._toggle_lang()
         elif key in ("ENTER", " "):
             return self._activate_hw_menu_choice(items[self.hw_menu_cursor][0])
         return False
@@ -3679,6 +3998,8 @@ class ScannerTUI:
             self.home_menu_cursor = (self.home_menu_cursor - 1) % len(items)
         elif key in ("DOWN", "TAB"):
             self.home_menu_cursor = (self.home_menu_cursor + 1) % len(items)
+        elif key in ("LEFT", "RIGHT"):
+            self._toggle_lang()
         elif key in ("ENTER", " "):
             return self._activate_home_menu_choice(items[self.home_menu_cursor][0])
         return False
@@ -3688,9 +4009,9 @@ class ScannerTUI:
     def _rest_menu_items(self) -> List[Tuple[str, str, str]]:
         srv_tag = " [RUNNING]" if (self.rest_server and self.rest_server.is_running) else ""
         return [
-            ("1", "REST API Client", "Truy vấn HTTP/HTTPS (GET/POST/PUT/PATCH/DELETE, Auth, Headers, JSON)"),
-            ("2", f"Mock REST Server{srv_tag}", "Giả lập HTTP API Server (CORS, JSON biến thiên, Delay, Custom Routes)"),
-            ("0", "Back to Main Menu", "Quay về Menu chính"),
+            ("1", "REST API Client", self._tr("Query HTTP/HTTPS APIs (GET/POST/PUT/PATCH/DELETE, Auth, Headers, JSON)", "Truy vấn HTTP/HTTPS (GET/POST/PUT/PATCH/DELETE, Auth, Headers, JSON)")),
+            ("2", f"Mock REST Server{srv_tag}", self._tr("Simulate HTTP REST API Server (CORS, Dynamic JSON, Delay, Custom Routes)", "Giả lập HTTP API Server (CORS, JSON biến thiên, Delay, Custom Routes)")),
+            ("0", "Back to Main Menu", self._tr("Return to Main Menu", "Quay về Menu chính")),
         ]
 
     def _activate_rest_menu_choice(self, num: str) -> bool:
@@ -3993,9 +4314,9 @@ class ScannerTUI:
         srv_tag = " [RUNNING]" if (self.ws_server and self.ws_server.is_running) else ""
         cli_tag = " [CONNECTED]" if (self.ws_client and self.ws_client.is_connected) else ""
         return [
-            ("1", f"WebSocket Server Sim{srv_tag}", "Giả lập WebSocket Server (ws:// / wss://) cho Web App kết nối realtime"),
-            ("2", f"WebSocket Client{cli_tag}", "Kết nối tới WebSocket Server (ws:// / wss://), gửi & xem message live"),
-            ("0", "Back to Main Menu", "Quay về Menu chính"),
+            ("1", f"WebSocket Server Sim{srv_tag}", self._tr("Simulate RFC 6455 WebSocket Server (ws:// / wss://) for Web Apps", "Giả lập WebSocket Server (ws:// / wss://) cho Web App kết nối realtime")),
+            ("2", f"WebSocket Client{cli_tag}", self._tr("Connect to a WebSocket Server (ws:// / wss://), send & inspect live frames", "Kết nối tới WebSocket Server (ws:// / wss://), gửi & xem message live")),
+            ("0", "Back to Main Menu", self._tr("Return to Main Menu", "Quay về Menu chính")),
         ]
 
     def _activate_ws_menu_choice(self, num: str) -> bool:
@@ -4449,10 +4770,10 @@ class ScannerTUI:
         cli_tag = " [CONNECTED]" if (self.mqtt_client and self.mqtt_client.is_connected) else ""
         brk_tag = " [RUNNING]" if (self.mqtt_broker and self.mqtt_broker.is_running) else ""
         return [
-            ("1", "MQTT Broker Scan", "Quét MQTT Broker online theo IP/CIDR (TCP/TLS, check Auth/Anonymous)"),
-            ("2", f"MQTT Client (Sub/Pub){cli_tag}", "Subscribe topic, Publish thủ công & Auto-Publish dữ liệu cảm biến"),
-            ("3", f"Mini MQTT Broker Sim{brk_tag}", "Giả lập MQTT Broker nội bộ cho thiết bị / máy khác kết nối"),
-            ("0", "Back to Main Menu", "Quay về Menu chính"),
+            ("1", "MQTT Broker Scan", self._tr("Scan online MQTT brokers across IP/CIDR (TCP/TLS, Auth/Anonymous check)", "Quét MQTT Broker online theo IP/CIDR (TCP/TLS, check Auth/Anonymous)")),
+            ("2", f"MQTT Client (Sub/Pub){cli_tag}", self._tr("Subscribe topics, manual Publish & Auto-Publish simulated sensor data", "Subscribe topic, Publish thủ công & Auto-Publish dữ liệu cảm biến")),
+            ("3", f"Mini MQTT Broker Sim{brk_tag}", self._tr("Run built-in multi-client MQTT 3.1.1 Broker for IoT/PLC devices", "Giả lập MQTT Broker nội bộ cho thiết bị / máy khác kết nối")),
+            ("0", "Back to Main Menu", self._tr("Return to Main Menu", "Quay về Menu chính")),
         ]
 
     def _activate_mqtt_menu_choice(self, num: str) -> bool:
@@ -4911,10 +5232,10 @@ class ScannerTUI:
     def _modbus_menu_items(self) -> List[Tuple[str, str, str]]:
         sim_tag = " [RUNNING]" if (self.mb_sim_server and self.mb_sim_server.is_running) else ""
         return [
-            ("1", "Modbus Poller (Master)", "Poll đọc thanh ghi / coil qua Modbus TCP (IP) hoặc RTU (COM)"),
-            ("2", "Modbus Slave Scan", "Quét các Modbus Slave đang online theo IP/CIDR hoặc Slave ID"),
-            ("3", f"Modbus Slave Simulator{sim_tag}", "Giả lập Modbus Slave (TCP / RTU) & giá trị thanh ghi cho máy khác đọc"),
-            ("0", "Back to Main Menu", "Quay về Menu chính"),
+            ("1", "Modbus Poller (Master)", self._tr("Poll registers / coils via Modbus TCP (IP) or RTU (COM/Serial)", "Poll đọc thanh ghi / coil qua Modbus TCP (IP) hoặc RTU (COM)")),
+            ("2", "Modbus Slave Scan", self._tr("Scan online Modbus Slaves across IP/CIDR or Unit/Slave IDs", "Quét các Modbus Slave đang online theo IP/CIDR hoặc Slave ID")),
+            ("3", f"Modbus Slave Simulator{sim_tag}", self._tr("Simulate Modbus Slave (TCP / RTU) registers & coils for external masters", "Giả lập Modbus Slave (TCP / RTU) & giá trị thanh ghi cho máy khác đọc")),
+            ("0", "Back to Main Menu", self._tr("Return to Main Menu", "Quay về Menu chính")),
         ]
 
     def _activate_modbus_menu_choice(self, num: str) -> bool:
@@ -5270,6 +5591,62 @@ class ScannerTUI:
                 export_ws_messages_markdown(msgs, path, title=f"WebSocket Client Log ({self.ws_client.url})")
                 self._set_status(f"Exported WS Client Markdown -> {os.path.abspath(path)}")
                 self.mode = "ws_client"
+            return False
+
+        if self.export_source == "bacnet_scan" and self.bac_scan_result:
+            if key in ("1", "2", "3"):
+                ext, data = (
+                    ("json", export_bacnet_scan_json(self.bac_scan_result)) if key == "1"
+                    else ("csv", export_bacnet_scan_csv(self.bac_scan_result)) if key == "2"
+                    else ("md", export_bacnet_scan_markdown(self.bac_scan_result))
+                )
+                path = f"gbscan_bacnet_scan_{stamp}.{ext}"
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(data)
+                self._set_status(f"Exported BACnet Scan {ext.upper()} -> {os.path.abspath(path)}")
+                self.mode = "bacnet_scan"
+            return False
+
+        if self.export_source == "bacnet_poll" and self.bac_poll_result:
+            if key in ("1", "2", "3"):
+                ext, data = (
+                    ("json", export_bacnet_poll_json(self.bac_poll_result)) if key == "1"
+                    else ("csv", export_bacnet_poll_csv(self.bac_poll_result)) if key == "2"
+                    else ("md", export_bacnet_poll_markdown(self.bac_poll_result))
+                )
+                path = f"gbscan_bacnet_poll_{stamp}.{ext}"
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(data)
+                self._set_status(f"Exported BACnet Poll {ext.upper()} -> {os.path.abspath(path)}")
+                self.mode = "bacnet_poll"
+            return False
+
+        if self.export_source == "eip_scan" and self.eip_scan_result:
+            if key in ("1", "2", "3"):
+                ext, data = (
+                    ("json", export_eip_scan_json(self.eip_scan_result)) if key == "1"
+                    else ("csv", export_eip_scan_csv(self.eip_scan_result)) if key == "2"
+                    else ("md", export_eip_scan_markdown(self.eip_scan_result))
+                )
+                path = f"gbscan_eip_scan_{stamp}.{ext}"
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(data)
+                self._set_status(f"Exported EtherNet/IP Scan {ext.upper()} -> {os.path.abspath(path)}")
+                self.mode = "eip_scan"
+            return False
+
+        if self.export_source == "eip_poll" and self.eip_poll_result:
+            if key in ("1", "2", "3"):
+                ext, data = (
+                    ("json", export_eip_poll_json(self.eip_poll_result)) if key == "1"
+                    else ("csv", export_eip_poll_csv(self.eip_poll_result)) if key == "2"
+                    else ("md", export_eip_poll_markdown(self.eip_poll_result))
+                )
+                path = f"gbscan_eip_poll_{stamp}.{ext}"
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(data)
+                self._set_status(f"Exported EtherNet/IP Poll {ext.upper()} -> {os.path.abspath(path)}")
+                self.mode = "eip_poll"
             return False
 
         nodes = self._filtered_sorted_nodes()
@@ -5856,6 +6233,34 @@ class ScannerTUI:
             return self._build_ws_client_setup(cols, rows)
         if self.mode == "ws_client":
             return self._build_ws_client_view(cols, rows)
+        if self.mode == "bacnet_menu":
+            return self._build_bacnet_menu(cols, rows)
+        if self.mode == "bacnet_scan_setup":
+            return self._build_bacnet_scan_setup(cols, rows)
+        if self.mode == "bacnet_scan":
+            return self._build_bacnet_scan_view(cols, rows)
+        if self.mode == "bacnet_poll_setup":
+            return self._build_bacnet_poll_setup(cols, rows)
+        if self.mode == "bacnet_poll":
+            return self._build_bacnet_poll_view(cols, rows)
+        if self.mode == "bacnet_sim_setup":
+            return self._build_bacnet_sim_setup(cols, rows)
+        if self.mode == "bacnet_sim":
+            return self._build_bacnet_sim_view(cols, rows)
+        if self.mode == "eip_menu":
+            return self._build_eip_menu(cols, rows)
+        if self.mode == "eip_scan_setup":
+            return self._build_eip_scan_setup(cols, rows)
+        if self.mode == "eip_scan":
+            return self._build_eip_scan_view(cols, rows)
+        if self.mode == "eip_poll_setup":
+            return self._build_eip_poll_setup(cols, rows)
+        if self.mode == "eip_poll":
+            return self._build_eip_poll_view(cols, rows)
+        if self.mode == "eip_sim_setup":
+            return self._build_eip_sim_setup(cols, rows)
+        if self.mode == "eip_sim":
+            return self._build_eip_sim_view(cols, rows)
         if self.mode == "trend":
             return self._build_trend_view(cols, rows)
         if self.mode == "trend_csv_picker":
@@ -6588,6 +6993,25 @@ class ScannerTUI:
                 f"    {BOLD}[0]{RESET} Cancel (Esc)",
             ][:rows]
 
+        if self.export_source in ("bacnet_scan", "bacnet_poll", "eip_scan", "eip_poll"):
+            lbl_map = {
+                "bacnet_scan": "BACnet/IP Discovery",
+                "bacnet_poll": "BACnet/IP Poll Samples",
+                "eip_scan": "EtherNet/IP Discovery",
+                "eip_poll": "EtherNet/IP Poll Samples",
+            }
+            return [
+                f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} Export {lbl_map[self.export_source]} {RESET}",
+                "",
+                f"  Choose format to save into current directory ({os.getcwd()}):",
+                "",
+                f"    {BOLD}[1]{RESET} JSON (.json)     — Full structured protocol report",
+                f"    {BOLD}[2]{RESET} CSV (.csv)       — Spreadsheet table",
+                f"    {BOLD}[3]{RESET} Markdown (.md)   — Human-readable report",
+                "",
+                f"    {BOLD}[0]{RESET} Cancel (Esc)",
+            ][:rows]
+
         nodes = self._filtered_sorted_nodes()
         return [
             f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} Export Scan Results ({len(nodes)} nodes) {RESET}",
@@ -6613,30 +7037,32 @@ class ScannerTUI:
         ][:rows]
 
     def _build_help(self, cols: int, rows: int) -> List[str]:
+        lang_tag = f"{FG_BRIGHT_GREEN}English (EN){RESET}" if self.lang == "en" else f"{FG_BRIGHT_YELLOW}Tiếng Việt (VI){RESET}"
         return [
-            f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — Hướng dẫn điều khiển bằng phím số {RESET}",
+            f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — {self._tr('Numeric Navigation Guide & Language', 'Hướng dẫn điều khiển bằng phím số & Ngôn ngữ')} {RESET}",
             "",
-            f"  {BOLD}{FG_CYAN}Menu chính (chọn theo số hoặc ↑/↓ + Enter):{RESET}",
-            "    [1] Network Scan      Quét dải IP / Subnet, cổng TCP, MAC, Banner",
-            "    [2] Ping IP / Host    Ping trực tiếp địa chỉ IP hoặc hostname tự gõ",
-            "    [3] Modbus Tools  ▸   Mở Sub-menu Modbus (Poller / Scan Slaves / Slave Sim)",
-            "    [4] MQTT Tools    ▸   Mở Sub-menu MQTT (Broker Scan / Client Sub-Pub / Mini Broker)",
-            "    [5] REST API      ▸   Mở Sub-menu REST (REST Client HTTP/HTTPS / Mock REST Server)",
-            "    [6] WebSocket     ▸   Mở Sub-menu WebSocket (WS Server Sim cho Web App / WS Client)",
-            "    [7] Network Cards     Xem trạng thái chi tiết các card mạng",
-            "    [8] USB Ports         Quét cổng USB & thiết bị gắn kèm (COM/Serial)",
-            "    [9] Help / Guide      Xem hướng dẫn này",
-            "    [0] Exit / Back       Quay lại menu trước hoặc thoát ở Menu chính",
+            f"  {BOLD}{FG_CYAN}{self._tr('Active Language', 'Ngôn ngữ đang dùng')}:{RESET} {lang_tag}   {DIM}({self._tr('Press [1] or ←/→ to switch EN / VI', 'Nhấn [1] hoặc ←/→ để đổi EN / VI')}){RESET}",
             "",
-            f"  {BOLD}{FG_CYAN}Điều hướng chung trên mọi màn hình:{RESET}",
-            "    [1]..[9]              Chọn chức năng tương ứng trên thanh menu bên dưới",
-            "    [0] hoặc [Esc]        Quay về menu trước (không cần nhớ phím chữ cái)",
-            "    ↑ / ↓  &  PgUp / PgDn Chọn dòng trong bảng & cuộn khung chi tiết",
-            "    ← / →                 Đổi tùy chọn trong form cài đặt (hoặc tăng/giảm giá trị Sim)",
-            "    Enter                 Xác nhận / Mở mục đang chọn",
-            "    Ctrl+C                Thoát nhanh chương trình",
+            f"  {BOLD}{FG_CYAN}{self._tr('Main Menu (press number key or ↑/↓ + Enter):', 'Menu chính (chọn theo số hoặc ↑/↓ + Enter):')}{RESET}",
+            f"    [1] Network Scan      {self._tr('Scan IP range / Subnet, TCP ports, MAC, Banners', 'Quét dải IP / Subnet, cổng TCP, MAC, Banner')}",
+            f"    [2] Ping IP / Host    {self._tr('Ping a specific IP address or hostname directly', 'Ping trực tiếp địa chỉ IP hoặc hostname tự gõ')}",
+            f"    [3] Modbus Tools  ▸   {self._tr('Open Modbus Sub-menu (Poller / Scan Slaves / Slave Sim)', 'Mở Sub-menu Modbus (Poller / Scan Slaves / Slave Sim)')}",
+            f"    [4] MQTT Tools    ▸   {self._tr('MQTT 3.1.1 & 5.0 (Broker Scan / Client Sub-Pub / Dual Mini Broker)', 'MQTT 3.1.1 & 5.0 (Broker Scan / Client Sub-Pub / Mini Broker)')}",
+            f"    [5] REST API      ▸   {self._tr('Open REST Sub-menu (REST Client HTTP/HTTPS / Mock REST Server)', 'Mở Sub-menu REST (REST Client HTTP/HTTPS / Mock REST Server)')}",
+            f"    [6] WebSocket     ▸   {self._tr('Open WebSocket Sub-menu (WS Server Sim / WS Client)', 'Mở Sub-menu WebSocket (WS Server Sim cho Web App / WS Client)')}",
+            f"    [7] BACnet/IP     ▸   {self._tr('BMS/HVAC UDP/47808 (Who-Is Scan / Read-Poll-Write / Device Sim)', 'BMS/HVAC UDP/47808 (Quét Who-Is / Đọc-Poll-Ghi / Giả lập Device)')}",
+            f"    [8] EtherNet/IP   ▸   {self._tr('ODVA CIP 44818 (ListIdentity Scan / Tag-CIP Poll-Write / PLC Sim)', 'ODVA CIP 44818 (Quét ListIdentity / Tag-CIP Poll-Write / Giả lập PLC)')}",
+            f"    [9] System & Tools▸   {self._tr('Trend CSV Viewer, Network Cards, USB Ports, Help / Language', 'Trend CSV Viewer, Card mạng, Cổng USB, Hướng dẫn / Ngôn ngữ')}",
+            f"    [0] Exit / Back       {self._tr('Return to previous menu or exit from Main Menu', 'Quay lại menu trước hoặc thoát ở Menu chính')}",
             "",
-            f"  {DIM}Nhấn [0], [Enter], hoặc [Esc] để quay lại.{RESET}",
+            f"  {BOLD}{FG_CYAN}{self._tr('Global Navigation Keys:', 'Điều hướng chung trên mọi màn hình:')}{RESET}",
+            f"    [1]..[9]              {self._tr('Trigger the matching action on the bottom bar', 'Chọn chức năng tương ứng trên thanh menu bên dưới')}",
+            f"    [0] / [Esc]           {self._tr('Back to previous menu (no letter hotkeys needed)', 'Quay về menu trước (không cần nhớ phím chữ cái)')}",
+            f"    ↑ / ↓  &  PgUp / PgDn {self._tr('Move selection & scroll detail pane / pan CSV Trend', 'Chọn dòng trong bảng & cuộn khung chi tiết / trượt CSV Trend')}",
+            f"    ← / →                 {self._tr('Cycle setup choices, inc/dec Sim value, switch EN/VI on Main Menu', 'Đổi tùy chọn cài đặt, tăng/giảm Sim, đổi EN/VI ở Menu chính')}",
+            f"    Enter / Ctrl+C        {self._tr('Confirm selection / Quick exit', 'Xác nhận / Thoát nhanh chương trình')}",
+            "",
+            f"  {DIM}{self._tr('Press [1] or ←/→ to toggle EN/VI · Press [0], [Enter], or [Esc] to return.', 'Nhấn [1] hoặc ←/→ để đổi EN/VI · Nhấn [0], [Enter], hoặc [Esc] để quay lại.')}{RESET}",
         ][:rows]
 
     # --- Modbus Poller Views ---
@@ -7403,25 +7829,26 @@ class ScannerTUI:
         items = self._home_menu_items()
         self.home_menu_cursor = max(0, min(self.home_menu_cursor, len(items) - 1))
 
+        lang_badge = f"{FG_BRIGHT_YELLOW}[LANG: {self.lang.upper()} · ←/→]{RESET}"
         header = [
-            f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — MAIN MENU {RESET}",
+            f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — MAIN MENU {RESET}  {lang_badge}",
             f"{DIM}{'-' * cols}{RESET}",
         ]
         msg_line = (
             f"{FG_BRIGHT_YELLOW}>> {self.status_message}{RESET}"
             if self.status_message and (time.monotonic() - self.status_ts) < 10.0
-            else f"{DIM}Nhấn phím số [1]..[9] để mở chức năng (hoặc ↑/↓ + Enter)  |  [0] Thoát{RESET}"
+            else f"{DIM}{self._tr('Press [1]..[9] to open tool (or ↑/↓ + Enter)  |  ←/→ Switch EN/VI  |  [0] Exit', 'Nhấn phím số [1]..[9] để mở chức năng (hoặc ↑/↓ + Enter)  |  ←/→ Đổi EN/VI  |  [0] Thoát')}{RESET}"
         )
         keys = (
             f"{BOLD}[1]{RESET}Net {BOLD}[2]{RESET}Ping {BOLD}[3]{RESET}Modbus {BOLD}[4]{RESET}MQTT "
-            f"{BOLD}[5]{RESET}REST {BOLD}[6]{RESET}WS {BOLD}[7]{RESET}Cards {BOLD}[8]{RESET}USB {BOLD}[9]{RESET}Help {BOLD}[0]{RESET}Exit"
+            f"{BOLD}[5]{RESET}REST {BOLD}[6]{RESET}WS {BOLD}[7]{RESET}CSV {BOLD}[8]{RESET}HW {BOLD}[9]{RESET}Help/Lang {BOLD}[0]{RESET}Exit"
         )
         footer = [f"{DIM}{'-' * cols}{RESET}", msg_line, f"{BG_DARK}{FG_BRIGHT_WHITE} {keys}{RESET}"]
         body_rows = max(8, rows - len(header) - len(footer))
 
         doc: List[str] = [
             "",
-            f"  {BOLD}{FG_BRIGHT_CYAN}Chọn chức năng (gõ phím số tương ứng):{RESET}",
+            f"  {BOLD}{FG_BRIGHT_CYAN}{self._tr('Select a tool (press matching number key):', 'Chọn chức năng (gõ phím số tương ứng):')}{RESET}",
             "",
         ]
         for idx, (num, title, desc) in enumerate(items):
@@ -7439,15 +7866,15 @@ class ScannerTUI:
             iface_summary = ", ".join(f"{i.name}:{i.ip}" for i in self.interfaces[:3])
             doc.extend(["", f"  {DIM}Local IPv4: {iface_summary}{RESET}"])
         if self.mb_sim_server and self.mb_sim_server.is_running:
-            doc.append(f"  {FG_BRIGHT_GREEN}● Modbus Slave Simulator đang chạy nền (vào [3] → [3] để xem/dừng){RESET}")
+            doc.append(f"  {FG_BRIGHT_GREEN}● {self._tr('Modbus Slave Simulator running in background ([3] → [3])', 'Modbus Slave Simulator đang chạy nền (vào [3] → [3] để xem/dừng)')}{RESET}")
         if self.mqtt_broker and self.mqtt_broker.is_running:
-            doc.append(f"  {FG_BRIGHT_GREEN}● Mini MQTT Broker đang chạy nền (vào [4] → [3] để xem/dừng){RESET}")
+            doc.append(f"  {FG_BRIGHT_GREEN}● {self._tr('Mini MQTT Broker running in background ([4] → [3])', 'Mini MQTT Broker đang chạy nền (vào [4] → [3] để xem/dừng)')}{RESET}")
         if self.mqtt_client and self.mqtt_client.is_connected:
-            doc.append(f"  {FG_BRIGHT_CYAN}● MQTT Client đang kết nối {self.mqtt_client.host}:{self.mqtt_client.port} (vào [4] → [2]){RESET}")
+            doc.append(f"  {FG_BRIGHT_CYAN}● {self._tr(f'MQTT Client connected to {self.mqtt_client.host}:{self.mqtt_client.port} ([4] → [2])', f'MQTT Client đang kết nối {self.mqtt_client.host}:{self.mqtt_client.port} (vào [4] → [2])')}{RESET}")
         if self.rest_server and self.rest_server.is_running:
-            doc.append(f"  {FG_BRIGHT_GREEN}● Mock REST Server đang chạy :{self.rest_server.bound_address[1]} (vào [5] → [2]){RESET}")
+            doc.append(f"  {FG_BRIGHT_GREEN}● {self._tr(f'Mock REST Server running on :{self.rest_server.bound_address[1]} ([5] → [2])', f'Mock REST Server đang chạy :{self.rest_server.bound_address[1]} (vào [5] → [2])')}{RESET}")
         if self.ws_server and self.ws_server.is_running:
-            doc.append(f"  {FG_BRIGHT_GREEN}● WebSocket Server Sim đang chạy :{self.ws_server.bound_address[1]} ({self.ws_server.client_count} clients, vào [6] → [1]){RESET}")
+            doc.append(f"  {FG_BRIGHT_GREEN}● {self._tr(f'WebSocket Server Sim running on :{self.ws_server.bound_address[1]} ({self.ws_server.client_count} clients, [6] → [1])', f'WebSocket Server Sim đang chạy :{self.ws_server.bound_address[1]} ({self.ws_server.client_count} clients, vào [6] → [1])')}{RESET}")
 
         view = [ansi_truncate(line, cols) for line in doc[:body_rows]]
         while len(view) < body_rows:
@@ -7465,7 +7892,7 @@ class ScannerTUI:
         msg_line = (
             f"{FG_BRIGHT_YELLOW}>> {self.status_message}{RESET}"
             if self.status_message and (time.monotonic() - self.status_ts) < 10.0
-            else f"{DIM}Nhấn phím số [1]..[3] để chọn công cụ Modbus (hoặc ↑/↓ + Enter)  |  [0] Quay lại{RESET}"
+            else f"{DIM}{self._tr('Press [1]..[3] to choose Modbus tool (or ↑/↓ + Enter)  |  [0] Back', 'Nhấn phím số [1]..[3] để chọn công cụ Modbus (hoặc ↑/↓ + Enter)  |  [0] Quay lại')}{RESET}"
         )
         keys = (
             f"{BOLD}[1]{RESET}Modbus Poller  {BOLD}[2]{RESET}Modbus Slave Scan  "
@@ -7476,7 +7903,7 @@ class ScannerTUI:
 
         doc: List[str] = [
             "",
-            f"  {BOLD}{FG_BRIGHT_CYAN}Modbus TCP & RTU (COM/Serial) — Chọn chế độ:{RESET}",
+            f"  {BOLD}{FG_BRIGHT_CYAN}{self._tr('Modbus TCP & RTU (COM/Serial) — Select Mode:', 'Modbus TCP & RTU (COM/Serial) — Chọn chế độ:')}{RESET}",
             "",
         ]
         for idx, (num, title, desc) in enumerate(items):
@@ -7508,7 +7935,7 @@ class ScannerTUI:
         msg_line = (
             f"{FG_BRIGHT_YELLOW}>> {self.status_message}{RESET}"
             if self.status_message and (time.monotonic() - self.status_ts) < 10.0
-            else f"{DIM}Gõ trực tiếp địa chỉ IP hoặc hostname  |  ↑/↓ Chọn mục  |  ←/→ Đổi preset  |  Enter Bắt đầu{RESET}"
+            else f"{DIM}{self._tr('Type target IP or hostname  |  ↑/↓ Select  |  ←/→ Presets  |  Enter Start', 'Gõ trực tiếp địa chỉ IP hoặc hostname  |  ↑/↓ Chọn mục  |  ←/→ Đổi preset  |  Enter Bắt đầu')}{RESET}"
         )
         keys = (
             f"{BOLD}[↑/↓]{RESET}Field  {BOLD}[←/→]{RESET}Preset  {BOLD}[Type]{RESET}Edit IP  "
@@ -7553,7 +7980,7 @@ class ScannerTUI:
         if self.interfaces:
             gws = [i.gateway for i in self.interfaces if i.gateway]
             if gws:
-                doc.extend(["", f"  {DIM}Local Gateway gợi ý: {', '.join(gws[:3])}{RESET}"])
+                doc.extend(["", f"  {DIM}{self._tr('Suggested Local Gateways', 'Local Gateway gợi ý')}: {', '.join(gws[:3])}{RESET}"])
 
         start_line = 0
         if len(doc) > body_rows and cursor_doc_line >= body_rows - 2:
@@ -7598,7 +8025,7 @@ class ScannerTUI:
         msg_line = (
             f"{FG_BRIGHT_YELLOW}>> {self.status_message}{RESET}"
             if self.status_message and (time.monotonic() - self.status_ts) < 10.0
-            else f"{DIM}↑/↓ Cuộn lịch sử Ping  |  [1] Đổi IP  |  [2] Chạy lại  |  [3] Dừng  |  [0] Main Menu{RESET}"
+            else f"{DIM}{self._tr('↑/↓ Scroll Ping History  |  [1] New IP  |  [2] Restart  |  [3] Stop  |  [5] Trend  |  [0] Main Menu', '↑/↓ Cuộn lịch sử Ping  |  [1] Đổi IP  |  [2] Chạy lại  |  [3] Dừng  |  [5] Trend  |  [0] Main Menu')}{RESET}"
         )
         keys = (
             f"{BOLD}[1]{RESET}New IP  {BOLD}[2]{RESET}Restart  {BOLD}[3]{RESET}Stop  "
@@ -7662,7 +8089,7 @@ class ScannerTUI:
         msg_line = (
             f"{FG_BRIGHT_YELLOW}>> {self.status_message}{RESET}"
             if self.status_message and (time.monotonic() - self.status_ts) < 10.0
-            else f"{DIM}Nhấn phím số [1]..[3] để chọn công cụ MQTT (hoặc ↑/↓ + Enter)  |  [0] Quay lại{RESET}"
+            else f"{DIM}{self._tr('Press [1]..[3] to choose MQTT tool (or ↑/↓ + Enter)  |  [0] Back', 'Nhấn phím số [1]..[3] để chọn công cụ MQTT (hoặc ↑/↓ + Enter)  |  [0] Quay lại')}{RESET}"
         )
         keys = (
             f"{BOLD}[1]{RESET}Broker Scan  {BOLD}[2]{RESET}Client Sub/Pub  "
@@ -7673,7 +8100,7 @@ class ScannerTUI:
 
         doc: List[str] = [
             "",
-            f"  {BOLD}{FG_BRIGHT_CYAN}MQTT 3.1.1 (TCP & TLS/SSL) — Chọn chế độ:{RESET}",
+            f"  {BOLD}{FG_BRIGHT_CYAN}{self._tr('MQTT 3.1.1 (TCP & TLS/SSL) — Select Mode:', 'MQTT 3.1.1 (TCP & TLS/SSL) — Chọn chế độ:')}{RESET}",
             "",
         ]
         for idx, (num, title, desc) in enumerate(items):
@@ -7693,6 +8120,8 @@ class ScannerTUI:
         return header + view + footer
 
     def _format_mqtt_scan_setup_value(self, key: str) -> str:
+        if key == "version":
+            return "AUTO (5.0 -> 3.1.1)" if self.mqtt_scan_version == "auto" else f"MQTT {self.mqtt_scan_version}"
         if key == "use_tls":
             return "YES (mqtts:// TLS)" if self.mqtt_scan_tls else "NO (mqtt:// TCP)"
         if key == "tls_verify":
@@ -7832,7 +8261,7 @@ class ScannerTUI:
             marker = ">" if is_sel else " "
             rtt = f"{b.rtt_ms:.1f}ms" if b.rtt_ms is not None else "-"
             info = b.sys_broker_version or b.note or "-"
-            row = f"{marker} {b.target[:26]:<26} {b.auth_status.upper():<14} {rtt:>7} {info}"
+            row = f"{marker} {b.target[:24]:<24} v{b.protocol_version:<5} {b.auth_status.upper():<13} {rtt:>7} {info}"
             if is_sel:
                 lines.append(f"{REVERSE}{BOLD}{ansi_pad(row, width)}{RESET}")
             elif b.auth_status in ("anonymous", "auth_ok"):
@@ -7860,8 +8289,11 @@ class ScannerTUI:
             f"{FG_CYAN}Auth Policy:{RESET} {auth_col}{b.auth_status.upper()}{RESET}   "
             f"{FG_CYAN}RTT:{RESET} {f'{b.rtt_ms:.2f} ms' if b.rtt_ms is not None else '-'}",
             f"{FG_CYAN}CONNACK:{RESET} {b.connack_code} — {b.connack_name or '-'}",
-            f"{FG_CYAN}TLS / SSL:{RESET} {'YES' if b.use_tls else 'NO'}",
+            f"{FG_CYAN}Protocol:{RESET} {FG_BRIGHT_GREEN}MQTT {b.protocol_version}{RESET}   {FG_CYAN}TLS / SSL:{RESET} {'YES' if b.use_tls else 'NO'}",
         ]
+        if b.capabilities:
+            caps = ", ".join(f"{k}={v}" for k, v in b.capabilities.items())
+            doc.append(f"{FG_CYAN}v5 Capabilities:{RESET} {caps}")
         if b.sys_broker_version:
             doc.append(f"{FG_BRIGHT_GREEN}$SYS Version:{RESET} {b.sys_broker_version}")
         if b.note:
@@ -7877,6 +8309,8 @@ class ScannerTUI:
         return view[:height]
 
     def _format_mqtt_client_setup_value(self, key: str) -> str:
+        if key == "version":
+            return "AUTO (5.0 -> 3.1.1)" if self.mqtt_cli_version == "auto" else f"MQTT {self.mqtt_cli_version}"
         if key == "use_tls":
             return "YES (mqtts:// TLS)" if self.mqtt_cli_tls else "NO (mqtt:// TCP)"
         if key == "tls_verify":
@@ -7959,11 +8393,12 @@ class ScannerTUI:
         scheme = "mqtts" if self.mqtt_cli_tls else "mqtt"
         target_lbl = f"{scheme}://{self.mqtt_cli_host}:{self.mqtt_cli_port}"
         st_lbl = f"{FG_BRIGHT_GREEN}CONNECTED{RESET}" if connected else f"{FG_RED}DISCONNECTED{RESET}"
+        ver_lbl = f" {FG_BRIGHT_CYAN}[v{cli.version_label}]{RESET}" if cli else ""
         auto_lbl = f"{FG_BRIGHT_GREEN}ON({self.mqtt_cli_pattern}){RESET}" if self.mqtt_autopub_on else f"{DIM}OFF{RESET}"
 
         header = [
             f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — MQTT Client {RESET}  "
-            f"{FG_CYAN}Broker:{RESET} {BOLD}{target_lbl}{RESET}  {st_lbl}",
+            f"{FG_CYAN}Broker:{RESET} {BOLD}{target_lbl}{RESET}{ver_lbl}  {st_lbl}",
             f"  {FG_CYAN}Subs:{RESET} {subs_txt}  {FG_BRIGHT_GREEN}RX:{RESET} {rx_cnt}  "
             f"{FG_BRIGHT_CYAN}TX:{RESET} {tx_cnt}  {FG_CYAN}AutoPub:{RESET} {auto_lbl}"
             + (f"  {FG_YELLOW}Filter:{self.mqtt_cli_filter}{RESET}" if self.mqtt_cli_filter else ""),
@@ -8057,12 +8492,24 @@ class ScannerTUI:
             return out[:height]
 
         doc: List[str] = [
-            f"{BOLD}{FG_BRIGHT_CYAN}MSG #{m.seq} ({m.direction}){RESET}  {DIM}{m.timestamp}{RESET}",
+            f"{BOLD}{FG_BRIGHT_CYAN}MSG #{m.seq} ({m.direction}){RESET}  {FG_CYAN}v{m.protocol_version}{RESET}  {DIM}{m.timestamp}{RESET}",
             f"{FG_CYAN}Topic:{RESET} {BOLD}{m.topic}{RESET}",
             f"{FG_CYAN}QoS:{RESET} {m.qos}   {FG_CYAN}Retain:{RESET} {'YES' if m.retain else 'NO'}   {FG_CYAN}Size:{RESET} {m.payload_len} B",
+        ]
+        if m.properties:
+            if m.properties.get("content_type"):
+                doc.append(f"{FG_CYAN}Content-Type:{RESET} {m.properties['content_type']}")
+            if m.properties.get("message_expiry") is not None:
+                doc.append(f"{FG_CYAN}Message Expiry:{RESET} {m.properties['message_expiry']}s")
+            if m.properties.get("topic_alias"):
+                doc.append(f"{FG_CYAN}Topic Alias:{RESET} {m.properties['topic_alias']}")
+            if m.properties.get("user_properties"):
+                up_str = ", ".join(f"{k}={v}" for k, v in m.properties["user_properties"])
+                doc.append(f"{FG_CYAN}User Props:{RESET} {up_str}")
+        doc.extend([
             "",
             f"{BOLD}{FG_BRIGHT_YELLOW}Payload:{RESET}",
-        ]
+        ])
         # Pretty-print JSON payloads when valid JSON
         pretty = m.payload_text
         if pretty.lstrip().startswith(("{", "[")):
@@ -8310,7 +8757,7 @@ class ScannerTUI:
         msg_line = (
             f"{FG_BRIGHT_YELLOW}>> {self.status_message}{RESET}"
             if self.status_message and (time.monotonic() - self.status_ts) < 10.0
-            else f"{DIM}Nhấn phím số [1]..[2] để chọn công cụ REST API (hoặc ↑/↓ + Enter)  |  [0] Quay lại{RESET}"
+            else f"{DIM}{self._tr('Press [1]..[2] to choose REST API tool (or ↑/↓ + Enter)  |  [0] Back', 'Nhấn phím số [1]..[2] để chọn công cụ REST API (hoặc ↑/↓ + Enter)  |  [0] Quay lại')}{RESET}"
         )
         keys = f"{BOLD}[1]{RESET}REST API Client  {BOLD}[2]{RESET}Mock REST Server  {BOLD}[0]{RESET}Back to Main Menu"
         footer = [f"{DIM}{'-' * cols}{RESET}", msg_line, f"{BG_DARK}{FG_BRIGHT_WHITE} {keys}{RESET}"]
@@ -8318,7 +8765,7 @@ class ScannerTUI:
 
         doc: List[str] = [
             "",
-            f"  {BOLD}{FG_BRIGHT_CYAN}HTTP / HTTPS REST API — Chọn chế độ:{RESET}",
+            f"  {BOLD}{FG_BRIGHT_CYAN}{self._tr('HTTP / HTTPS REST API — Select Mode:', 'HTTP / HTTPS REST API — Chọn chế độ:')}{RESET}",
             "",
         ]
         for idx, (num, title, desc) in enumerate(items):
@@ -8651,7 +9098,7 @@ class ScannerTUI:
         msg_line = (
             f"{FG_BRIGHT_YELLOW}>> {self.status_message}{RESET}"
             if self.status_message and (time.monotonic() - self.status_ts) < 10.0
-            else f"{DIM}Nhấn phím số [1]..[2] để chọn công cụ WebSocket (hoặc ↑/↓ + Enter)  |  [0] Quay lại{RESET}"
+            else f"{DIM}{self._tr('Press [1]..[2] to choose WebSocket tool (or ↑/↓ + Enter)  |  [0] Back', 'Nhấn phím số [1]..[2] để chọn công cụ WebSocket (hoặc ↑/↓ + Enter)  |  [0] Quay lại')}{RESET}"
         )
         keys = f"{BOLD}[1]{RESET}WebSocket Server Sim  {BOLD}[2]{RESET}WebSocket Client  {BOLD}[0]{RESET}Back to Main Menu"
         footer = [f"{DIM}{'-' * cols}{RESET}", msg_line, f"{BG_DARK}{FG_BRIGHT_WHITE} {keys}{RESET}"]
@@ -8659,7 +9106,7 @@ class ScannerTUI:
 
         doc: List[str] = [
             "",
-            f"  {BOLD}{FG_BRIGHT_CYAN}WebSocket RFC 6455 (ws:// & wss://) — Chọn chế độ:{RESET}",
+            f"  {BOLD}{FG_BRIGHT_CYAN}{self._tr('WebSocket RFC 6455 (ws:// & wss://) — Select Mode:', 'WebSocket RFC 6455 (ws:// & wss://) — Chọn chế độ:')}{RESET}",
             "",
         ]
         for idx, (num, title, desc) in enumerate(items):
@@ -8943,6 +9390,10 @@ class ScannerTUI:
 
         if self.trend_source == "modbus_sim":
             self._sample_modbus_sim_trend(force=False)
+        elif self.trend_source == "bacnet_sim":
+            self._sample_bacnet_sim_trend(force=False)
+        elif self.trend_source == "eip_sim":
+            self._sample_eip_sim_trend(force=False)
 
         channels = ts.get_channels()
         if channels:
@@ -9005,8 +9456,7 @@ class ScannerTUI:
             msg_line = f"{FG_BRIGHT_YELLOW}>> {self.status_message}{RESET}"
         elif ts.is_playback:
             msg_line = (
-                f"{DIM}←/→ hoặc PgUp/PgDn Cuộn thời gian  |  Home/End Đầu/Cuối  |  "
-                f"↑/↓ Chọn kênh + [Enter]/[7] Ẩn/Hiện  |  [4] Zoom  |  [5] Đổi Style{RESET}"
+                f"{DIM}{self._tr('←/→ or PgUp/PgDn Pan Time  |  Home/End Start/End  |  ↑/↓ Select Channel + [Enter]/[7] Toggle  |  [4] Zoom  |  [5] Style', '←/→ hoặc PgUp/PgDn Cuộn thời gian  |  Home/End Đầu/Cuối  |  ↑/↓ Chọn kênh + [Enter]/[7] Ẩn/Hiện  |  [4] Zoom  |  [5] Đổi Style')}{RESET}"
             )
         else:
             msg_line = (
@@ -9072,13 +9522,13 @@ class ScannerTUI:
     def _build_hw_menu(self, cols: int, rows: int) -> List[str]:
         items = self._hw_menu_items()
         header = [
-            f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — Hardware & Network Interfaces {RESET}",
-            f"  {DIM}Chọn chức năng bằng phím số [1]..[2] hoặc ↑/↓ + Enter · [0] Quay về Menu chính{RESET}",
+            f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — {self._tr('System & Tools', 'Hệ thống & Công cụ')} {RESET}",
+            f"  {DIM}{self._tr('Press [1]..[4] or ↑/↓ + Enter · ←/→ Toggle EN/VI · [0] Back to Main Menu', 'Chọn chức năng bằng phím số [1]..[4] hoặc ↑/↓ + Enter · ←/→ Đổi EN/VI · [0] Quay về Menu chính')}{RESET}",
             f"{DIM}{'-' * cols}{RESET}",
         ]
         body: List[str] = [
             "",
-            f"  {BOLD}{FG_BRIGHT_CYAN}HARDWARE & INTERFACE INSPECTOR{RESET}",
+            f"  {BOLD}{FG_BRIGHT_CYAN}{self._tr('SYSTEM, TREND ARCHIVE & HARDWARE TOOLS', 'HỆ THỐNG, TREND CSV & PHẦN CỨNG')}{RESET}",
             "",
         ]
         for idx, (num, title, desc) in enumerate(items):
@@ -9092,7 +9542,7 @@ class ScannerTUI:
                 body.append(f"  {FG_BRIGHT_CYAN}{BOLD}[{num}]{RESET}  {BOLD}{title:<24}{RESET}  {DIM}{desc}{RESET}")
         footer = [
             f"{DIM}{'-' * cols}{RESET}",
-            f"{BG_DARK}{FG_BRIGHT_WHITE} {BOLD}[1]{RESET}Network Cards  {BOLD}[2]{RESET}USB Ports  {BOLD}[0]{RESET}Back to Main Menu{RESET}",
+            f"{BG_DARK}{FG_BRIGHT_WHITE} {BOLD}[1]{RESET}Trend CSV  {BOLD}[2]{RESET}Network Cards  {BOLD}[3]{RESET}USB Ports  {BOLD}[4]{RESET}Help/Lang  {BOLD}[0]{RESET}Back{RESET}",
         ]
         avail = max(4, rows - len(header) - len(footer))
         while len(body) < avail:
@@ -9110,7 +9560,7 @@ class ScannerTUI:
             f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — Trend CSV Viewer {RESET}  "
             f"{FG_CYAN}Folder:{RESET} {BOLD}{os.path.abspath(self.trend_record_dir)}{RESET}",
             f"  {FG_CYAN}Recorded CSV Files:{RESET} {BOLD}{len(files)}{RESET}  "
-            f"{DIM}(Hỗ trợ đọc mọi file CSV có cột số — dùng ←/→ để cuộn thời gian, [4] Zoom, [5] Style){RESET}",
+            f"{DIM}{self._tr('(Reads any CSV with numeric columns — ←/→ Pan, [4] Zoom, [5] Style)', '(Hỗ trợ đọc mọi file CSV có cột số — dùng ←/→ để cuộn thời gian, [4] Zoom, [5] Style)')}{RESET}",
             f"{DIM}{'-' * cols}{RESET}",
         ]
 
@@ -9123,8 +9573,7 @@ class ScannerTUI:
             msg_line = f"{FG_BRIGHT_YELLOW}>> {self.status_message}{RESET}"
         else:
             msg_line = (
-                f"{DIM}↑/↓ Chọn file trong {self.trend_record_dir}/  |  [Enter]/[1] Mở đồ thị Trend  |  "
-                f"[2] Nhập đường dẫn file CSV bất kỳ  |  [3] Làm mới{RESET}"
+                f"{DIM}{self._tr(f'↑/↓ Select file in {self.trend_record_dir}/  |  [Enter]/[1] Open Trend  |  [2] Custom CSV Path  |  [3] Refresh', f'↑/↓ Chọn file trong {self.trend_record_dir}/  |  [Enter]/[1] Mở đồ thị Trend  |  [2] Nhập đường dẫn file CSV bất kỳ  |  [3] Làm mới')}{RESET}"
             )
 
         keys = (
@@ -9140,8 +9589,8 @@ class ScannerTUI:
         list_h = max(1, body_rows - 1)
         if not files:
             lines.append("")
-            lines.append(f"  {DIM}Chưa có file CSV nào trong thư mục '{self.trend_record_dir}/'.{RESET}")
-            lines.append(f"  {DIM}Hãy mở Live Trend ở bất kỳ giao thức nào và bấm [2] Start REC để ghi, hoặc bấm [2] để nhập đường dẫn file CSV có sẵn.{RESET}")
+            lines.append(f"  {DIM}{self._tr(f'No CSV files found in {self.trend_record_dir}/.', f'Chưa có file CSV nào trong thư mục {self.trend_record_dir}/.')}{RESET}")
+            lines.append(f"  {DIM}{self._tr('Open Live Trend in any protocol and press [2] Start REC to save CSV, or press [2] here to enter any CSV path.', 'Hãy mở Live Trend ở bất kỳ giao thức nào và bấm [2] Start REC để ghi, hoặc bấm [2] để nhập đường dẫn file CSV có sẵn.')}{RESET}")
         else:
             if self.trend_csv_idx < self.trend_csv_scroll:
                 self.trend_csv_scroll = self.trend_csv_idx
@@ -9162,3 +9611,1426 @@ class ScannerTUI:
         while len(lines) < body_rows:
             lines.append("")
         return header + lines[:body_rows] + footer
+
+
+    # =========================================================================
+    # Generic Form Helpers (used by BACnet/IP & EtherNet/IP setup views)
+    # =========================================================================
+
+    def _build_generic_setup(
+        self,
+        title: str,
+        fields: List[dict],
+        cursor: int,
+        val_fn: Callable[[str], str],
+        cols: int,
+        rows: int,
+    ) -> List[str]:
+        cur_idx = max(0, min(cursor, len(fields) - 1))
+        header = [
+            f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — {title} {RESET}",
+            f"{DIM}{'-' * cols}{RESET}",
+        ]
+        msg_line = (
+            f"{FG_BRIGHT_YELLOW}>> {self.status_message}{RESET}"
+            if self.status_message and (time.monotonic() - self.status_ts) < 10.0
+            else f"{DIM}↑/↓/Tab: Select  |  ←/→: Toggle  |  Type: Edit  |  Enter: Next / Start  |  Esc: Back{RESET}"
+        )
+        keys = f"{BOLD}[↑/↓]{RESET}Field  {BOLD}[←/→]{RESET}Option  {BOLD}[Type]{RESET}Edit  {BOLD}[Enter]{RESET}Next/Start  {BOLD}[Esc]{RESET}Back"
+        footer = [f"{DIM}{'-' * cols}{RESET}", msg_line, f"{BG_DARK}{FG_BRIGHT_WHITE} {keys}{RESET}"]
+        body_rows = max(8, rows - len(header) - len(footer))
+
+        doc: List[str] = []
+        last_sec = ""
+        cursor_doc_line = 0
+        for idx, f in enumerate(fields):
+            sec = f["section"]
+            if sec != last_sec:
+                if doc:
+                    doc.append("")
+                doc.append(f"  {BOLD}{FG_BRIGHT_CYAN}{sec}{RESET}")
+                last_sec = sec
+            is_sel = idx == cur_idx
+            if is_sel:
+                cursor_doc_line = len(doc)
+            val_str = val_fn(f["key"])
+            if f["kind"] == "action":
+                if is_sel:
+                    doc.append(f"    {REVERSE}{BOLD}  {val_str}  {RESET}   {DIM}{f['hint']}{RESET}")
+                else:
+                    doc.append(f"    {FG_BRIGHT_GREEN}{BOLD}[ {val_str} ]{RESET}   {DIM}{f['hint']}{RESET}")
+            else:
+                cch = "_" if (is_sel and f["kind"] in ("text", "int", "float")) else ""
+                lbl = f"{f['label']:<20}"
+                vbox = f" {val_str}{cch} "
+                if is_sel:
+                    doc.append(f"  {FG_BRIGHT_YELLOW}>{RESET} {BOLD}{lbl}{RESET} {REVERSE}{BOLD}{vbox:<31}{RESET}  {DIM}{f['hint']}{RESET}")
+                else:
+                    doc.append(f"    {FG_CYAN}{lbl}{RESET} {BG_DARK}{FG_BRIGHT_WHITE}{vbox:<31}{RESET}  {DIM}{f['hint']}{RESET}")
+
+        start_line = 0
+        if len(doc) > body_rows and cursor_doc_line >= body_rows - 2:
+            start_line = min(len(doc) - body_rows, max(0, cursor_doc_line - body_rows + 3))
+        view = [ansi_truncate(line, cols) for line in doc[start_line : start_line + body_rows]]
+        while len(view) < body_rows:
+            view.append("")
+        return header + view + footer
+
+    def _handle_generic_setup_key(
+        self,
+        key: str,
+        fields: List[dict],
+        cursor_attr: str,
+        form: dict,
+        back_mode: str,
+        cycle_fn: Callable[[str, int], None],
+        commit_fn: Callable[[], bool],
+    ) -> bool:
+        cur_idx = max(0, min(getattr(self, cursor_attr), len(fields) - 1))
+        setattr(self, cursor_attr, cur_idx)
+        cur = fields[cur_idx]
+        fkey = cur["key"]
+        fkind = cur["kind"]
+
+        if key == "ESC":
+            self.mode = back_mode
+            return False
+        if key == "UP":
+            setattr(self, cursor_attr, (cur_idx - 1) % len(fields))
+            return False
+        if key in ("DOWN", "TAB"):
+            setattr(self, cursor_attr, (cur_idx + 1) % len(fields))
+            return False
+        if key == "LEFT":
+            cycle_fn(fkey, -1)
+            return False
+        if key == "RIGHT":
+            cycle_fn(fkey, +1)
+            return False
+        if key == " ":
+            if fkind == "action":
+                commit_fn()
+            elif fkind == "choice":
+                cycle_fn(fkey, +1)
+            elif fkind == "text":
+                form[fkey] = form.get(fkey, "") + " "
+            return False
+        if key == "ENTER":
+            if fkind == "action":
+                commit_fn()
+            elif fkind == "choice":
+                cycle_fn(fkey, +1)
+            else:
+                setattr(self, cursor_attr, min(len(fields) - 1, cur_idx + 1))
+            return False
+        if key == "BACKSPACE":
+            if fkind in ("text", "int", "float"):
+                form[fkey] = form.get(fkey, "")[:-1]
+            return False
+        if len(key) == 1 and key.isprintable():
+            if fkind == "int":
+                if key.isdigit():
+                    cv = form.get(fkey, "")
+                    form[fkey] = key if cv == "0" else cv + key
+            elif fkind == "float":
+                cv = form.get(fkey, "")
+                if key.isdigit() or (key == "." and "." not in cv):
+                    form[fkey] = cv + key
+            elif fkind == "text":
+                form[fkey] = form.get(fkey, "") + key
+        return False
+
+    # =========================================================================
+    # BACnet/IP Suite (Menu, Discovery, Poller/Writer, Device Simulator)
+    # =========================================================================
+
+    def _sync_bac_scan_form(self) -> None:
+        self.bac_scan_form = {
+            "target": self.bac_scan_target,
+            "port": str(self.bac_scan_port),
+            "timeout": str(self.bac_scan_timeout),
+            "low": self.bac_scan_low,
+            "high": self.bac_scan_high,
+        }
+
+    def _sync_bac_poll_form(self) -> None:
+        self.bac_poll_form = {
+            "ip": self.bac_poll_ip,
+            "port": str(self.bac_poll_port),
+            "points": self.bac_poll_points,
+            "interval": str(self.bac_poll_interval),
+            "count": str(self.bac_poll_count),
+            "timeout": str(self.bac_poll_timeout),
+        }
+
+    def _sync_bac_sim_form(self) -> None:
+        self.bac_sim_form = {
+            "bind": self.bac_sim_bind,
+            "port": str(self.bac_sim_port),
+            "device_id": str(self.bac_sim_dev_id),
+            "name": self.bac_sim_name,
+            "interval": str(self.bac_sim_interval),
+        }
+
+    def _stop_bac_scan(self) -> None:
+        if self.bac_scan_cancel:
+            self.bac_scan_cancel.set()
+        if self.bac_scan_thread and self.bac_scan_thread.is_alive():
+            self.bac_scan_thread.join(timeout=1.0)
+        with self._lock:
+            self.bac_scanning = False
+
+    def _stop_bac_poll(self) -> None:
+        if self.bac_poll_cancel:
+            self.bac_poll_cancel.set()
+        if self.bac_poll_thread and self.bac_poll_thread.is_alive():
+            self.bac_poll_thread.join(timeout=1.0)
+        with self._lock:
+            self.bac_polling = False
+
+    def _stop_bac_sim(self) -> None:
+        if self.bac_sim_device:
+            try:
+                self.bac_sim_device.stop()
+            except Exception:
+                pass
+            self.bac_sim_device = None
+
+    def _bacnet_menu_items(self) -> List[Tuple[str, str, str]]:
+        sim_tag = " [RUNNING]" if (self.bac_sim_device and self.bac_sim_device.is_running) else ""
+        return [
+            ("1", "Device Discovery (Who-Is)", self._tr("Broadcast or Unicast Who-Is -> I-Am + Read Object-List", "Quét Broadcast/Unicast Who-Is -> I-Am + Đọc Object-List")),
+            ("2", "Read / Poll / Write Points", self._tr("Poll AI/AO/AV/BI/BO/BV present-value, WriteProperty + Priority & Trend", "Đọc liên tục AI/AO/AV/BI/BO/BV, Ghi Property + Priority & Trend")),
+            ("3", f"BACnet Device Simulator{sim_tag}", self._tr("Virtual HVAC/BMS controller on UDP/47808 (Who-Is, Read/Write, Priority)", "Giả lập bộ điều khiển HVAC/BMS UDP/47808 (Who-Is, Đọc/Ghi, Priority)")),
+            ("0", "Back to Main Menu", self._tr("Return to Main Menu", "Quay về Menu chính")),
+        ]
+
+    def _handle_bacnet_menu_key(self, key: str) -> bool:
+        items = self._bacnet_menu_items()
+        if key in ("0", "ESC"):
+            self.mode = "home_menu"
+            return False
+        if key == "1":
+            self._sync_bac_scan_form()
+            self.bac_scan_setup_cursor = 0
+            self.bac_scan_origin = "bacnet_menu"
+            self.mode = "bacnet_scan_setup"
+            return False
+        if key == "2":
+            self._sync_bac_poll_form()
+            self.bac_poll_setup_cursor = 0
+            self.bac_poll_origin = "bacnet_menu"
+            self.mode = "bacnet_poll_setup"
+            return False
+        if key == "3":
+            if self.bac_sim_device and self.bac_sim_device.is_running:
+                self.mode = "bacnet_sim"
+            else:
+                self._sync_bac_sim_form()
+                self.bac_sim_setup_cursor = 0
+                self.bac_sim_origin = "bacnet_menu"
+                self.mode = "bacnet_sim_setup"
+            return False
+        if key == "UP":
+            self.bac_menu_cursor = (self.bac_menu_cursor - 1) % len(items)
+        elif key in ("DOWN", "TAB"):
+            self.bac_menu_cursor = (self.bac_menu_cursor + 1) % len(items)
+        elif key in ("ENTER", " "):
+            return self._handle_bacnet_menu_key(items[self.bac_menu_cursor][0])
+        return False
+
+    def _build_bacnet_menu(self, cols: int, rows: int) -> List[str]:
+        items = self._bacnet_menu_items()
+        header = [
+            f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — BACnet/IP Suite (ASHRAE 135 Annex J) {RESET}",
+            f"  {DIM}{self._tr('Press [1]..[3] or ↑/↓ + Enter · [0] Back to Main Menu', 'Chọn chức năng [1]..[3] hoặc ↑/↓ + Enter · [0] Quay về Menu chính')}{RESET}",
+            f"{DIM}{'-' * cols}{RESET}",
+        ]
+        body: List[str] = ["", f"  {BOLD}{FG_BRIGHT_CYAN}BACnet/IP (UDP/47808) DIAGNOSTICS & SIMULATOR{RESET}", ""]
+        for idx, (num, title, desc) in enumerate(items):
+            if num == "0":
+                body.append("")
+            row = f"  [{num}]  {title:<32}  {desc}"
+            if idx == self.bac_menu_cursor:
+                body.append(f"{REVERSE}{BOLD}{ansi_pad(row, cols)}{RESET}")
+            else:
+                body.append(f"  {FG_BRIGHT_GREEN if num != '0' else FG_YELLOW}{BOLD}[{num}]{RESET}  {BOLD}{title:<32}{RESET}  {DIM}{desc}{RESET}")
+        footer = [
+            f"{DIM}{'-' * cols}{RESET}",
+            f"{BG_DARK}{FG_BRIGHT_WHITE} {BOLD}[1]{RESET}Who-Is Scan  {BOLD}[2]{RESET}Poll/Write  {BOLD}[3]{RESET}Simulator  {BOLD}[0]{RESET}Main Menu{RESET}",
+        ]
+        avail = max(4, rows - len(header) - len(footer))
+        while len(body) < avail:
+            body.append("")
+        return header + body[:avail] + footer
+
+    def _bacnet_scan_fields(self) -> List[dict]:
+        return [
+            {"key": "target", "section": "1. Who-Is Target", "label": "Broadcast / IP", "kind": "text", "hint": "255.255.255.255, subnet .255, or single IP (127.0.0.1)"},
+            {"key": "port", "section": "1. Who-Is Target", "label": "UDP Port", "kind": "int", "hint": "Default 47808 (0xBAC0)"},
+            {"key": "timeout", "section": "1. Who-Is Target", "label": "Listen Timeout (s)", "kind": "float", "hint": "Seconds to wait for I-Am replies (e.g. 2.0)"},
+            {"key": "low", "section": "2. Device ID Range (Optional)", "label": "Low Instance", "kind": "int", "hint": "Leave empty for all devices"},
+            {"key": "high", "section": "2. Device ID Range (Optional)", "label": "High Instance", "kind": "int", "hint": "Leave empty for all devices"},
+            {"key": "enrich", "section": "2. Device ID Range (Optional)", "label": "Read Device Info", "kind": "choice", "hint": "←/→ YES = query object-name/model/vendor/firmware"},
+            {"key": "start", "section": "3. Action", "label": "Start Who-Is Discovery", "kind": "action", "hint": "Press [Enter] or [Space] to scan BACnet/IP devices"},
+        ]
+
+    def _cycle_bac_scan_field(self, key: str, step: int) -> None:
+        if key == "enrich":
+            self.bac_scan_enrich = not self.bac_scan_enrich
+
+    def _start_bac_scan(self) -> None:
+        self._stop_bac_scan()
+        cancel_ev = threading.Event()
+        self.bac_scan_cancel = cancel_ev
+        low = int(self.bac_scan_low) if self.bac_scan_low.isdigit() else None
+        high = int(self.bac_scan_high) if self.bac_scan_high.isdigit() else None
+        with self._lock:
+            self.bac_scan_result = BacnetScanResult(target=self.bac_scan_target, port=self.bac_scan_port)
+            self.bac_scan_objects = {}
+            self.bac_scan_idx = 0
+            self.bac_scanning = True
+
+        def _worker() -> None:
+            try:
+                res = discover_bacnet_devices(
+                    target=self.bac_scan_target,
+                    port=self.bac_scan_port,
+                    timeout_sec=self.bac_scan_timeout,
+                    low_limit=low,
+                    high_limit=high,
+                    enrich=self.bac_scan_enrich,
+                    stop_event=cancel_ev,
+                )
+                with self._lock:
+                    self.bac_scan_result = res
+                self._set_status(f"BACnet Who-Is done: {res.online_count} device(s) found in {res.elapsed_sec:.2f}s.")
+            except Exception as exc:
+                self._set_status(f"BACnet scan error: {exc}")
+            finally:
+                with self._lock:
+                    self.bac_scanning = False
+
+        self.bac_scan_thread = threading.Thread(target=_worker, daemon=True)
+        self.bac_scan_thread.start()
+        self._set_status(f"Sending BACnet Who-Is to {self.bac_scan_target}:{self.bac_scan_port}...")
+
+    def _commit_bac_scan_setup(self) -> bool:
+        try:
+            self.bac_scan_target = (self.bac_scan_form.get("target") or "255.255.255.255").strip() or "255.255.255.255"
+            self.bac_scan_port = max(1, min(65535, int((self.bac_scan_form.get("port") or "47808").strip())))
+            self.bac_scan_timeout = max(0.3, float((self.bac_scan_form.get("timeout") or "2.0").strip()))
+            self.bac_scan_low = (self.bac_scan_form.get("low") or "").strip()
+            self.bac_scan_high = (self.bac_scan_form.get("high") or "").strip()
+            self._sync_bac_scan_form()
+        except ValueError as exc:
+            self._set_status(f"BACnet setup error: {exc}")
+            return False
+        self.mode = "bacnet_scan"
+        self._start_bac_scan()
+        return True
+
+    def _handle_bacnet_scan_setup_key(self, key: str) -> bool:
+        return self._handle_generic_setup_key(
+            key, self._bacnet_scan_fields(), "bac_scan_setup_cursor", self.bac_scan_form,
+            self.bac_scan_origin, self._cycle_bac_scan_field, self._commit_bac_scan_setup,
+        )
+
+    def _build_bacnet_scan_setup(self, cols: int, rows: int) -> List[str]:
+        def _val(k: str) -> str:
+            if k == "enrich":
+                return "YES (Read Name/Model)" if self.bac_scan_enrich else "NO (I-Am only)"
+            if k == "start":
+                return ">>> START BACnet WHO-IS SCAN <<<"
+            return self.bac_scan_form.get(k, "")
+        return self._build_generic_setup("BACnet/IP Discovery Setup", self._bacnet_scan_fields(), self.bac_scan_setup_cursor, _val, cols, rows)
+
+    def _handle_bacnet_scan_key(self, key: str) -> bool:
+        if key in ("0", "ESC"):
+            self._stop_bac_scan()
+            self.mode = "bacnet_menu"
+            return False
+        if key == "1":
+            self._stop_bac_scan()
+            self.bac_scan_origin = "bacnet_scan"
+            self._sync_bac_scan_form()
+            self.mode = "bacnet_scan_setup"
+            return False
+        if key == "2":
+            self._start_bac_scan()
+            return False
+        if key == "3":
+            self._stop_bac_scan()
+            self._set_status("Stopped BACnet discovery.")
+            return False
+        with self._lock:
+            devs = list(self.bac_scan_result.devices) if self.bac_scan_result else []
+        if key == "4" and devs and 0 <= self.bac_scan_idx < len(devs):
+            dev = devs[self.bac_scan_idx]
+            self._set_status(f"Reading object-list from Device {dev.device_id} ({dev.target})...")
+            pts, err = bacnet_read_object_list(dev.ip, dev.device_id, port=dev.port, timeout_sec=1.5)
+            if err:
+                self._set_status(f"Object-list error: {err}")
+            else:
+                with self._lock:
+                    self.bac_scan_objects[dev.device_id] = pts
+                self._set_status(f"Loaded {len(pts)} object(s) from Device {dev.device_id}.")
+            return False
+        if key in ("5", "ENTER") and devs and 0 <= self.bac_scan_idx < len(devs):
+            dev = devs[self.bac_scan_idx]
+            self.bac_poll_ip = dev.ip
+            self.bac_poll_port = dev.port
+            pts = self.bac_scan_objects.get(dev.device_id) or []
+            non_dev = [p.key for p in pts if p.object_type != 8][:6]
+            if non_dev:
+                self.bac_poll_points = ", ".join(non_dev)
+            self._sync_bac_poll_form()
+            self.bac_poll_origin = "bacnet_scan"
+            self.mode = "bacnet_poll_setup"
+            return False
+        if key == "9" and self.bac_scan_result:
+            self.export_source = "bacnet_scan"
+            self.mode = "export"
+            return False
+        if key == "UP" and self.bac_scan_idx > 0:
+            self.bac_scan_idx -= 1
+            self.bac_scan_detail_scroll = 0
+        elif key == "DOWN" and devs and self.bac_scan_idx < len(devs) - 1:
+            self.bac_scan_idx += 1
+            self.bac_scan_detail_scroll = 0
+        elif key == "PGDN":
+            self.bac_scan_detail_scroll += 4
+        elif key == "PGUP":
+            self.bac_scan_detail_scroll = max(0, self.bac_scan_detail_scroll - 4)
+        return False
+
+    def _build_bacnet_scan_view(self, cols: int, rows: int) -> List[str]:
+        with self._lock:
+            res = self.bac_scan_result
+            devs = list(res.devices) if res else []
+            scanning = self.bac_scanning
+            objs_map = dict(self.bac_scan_objects)
+        st = f"{FG_YELLOW}SCANNING...{RESET}" if scanning else f"{FG_GREEN}DONE ({len(devs)} found){RESET}"
+        header = [
+            f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — BACnet/IP Discovered Devices {RESET}  "
+            f"{FG_CYAN}Target:{RESET} {self.bac_scan_target}:{self.bac_scan_port}  {st}",
+            f"{DIM}{'-' * cols}{RESET}",
+        ]
+        msg_line = (
+            f"{FG_BRIGHT_YELLOW}>> {self.status_message}{RESET}"
+            if self.status_message and (time.monotonic() - self.status_ts) < 10.0
+            else f"{DIM}↑/↓ Select  |  [4] Read Object-List  |  [5]/[Enter] Open Point Poller  |  [9] Export{RESET}"
+        )
+        keys = f"{BOLD}[1]{RESET}Setup  {BOLD}[2]{RESET}Rescan  {BOLD}[3]{RESET}Stop  {BOLD}[4]{RESET}Objects  {BOLD}[5]{RESET}Poll  {BOLD}[9]{RESET}Export  {BOLD}[0]{RESET}Menu"
+        footer = [f"{DIM}{'-' * cols}{RESET}", msg_line, f"{BG_DARK}{FG_BRIGHT_WHITE} {keys}{RESET}"]
+        body_rows = max(6, rows - len(header) - len(footer))
+
+        if devs:
+            self.bac_scan_idx = max(0, min(self.bac_scan_idx, len(devs) - 1))
+        sel = devs[self.bac_scan_idx] if devs else None
+
+        left_w = max(48, int(cols * 0.55)) if cols >= 100 else cols
+        left = [f"{BOLD}{FG_CYAN}  {'DEV ID':<8} {'IP:PORT':<22} {'NAME':<18} {'VENDOR'}{RESET}"]
+        if not devs:
+            left.append(f"  {DIM}{'Waiting for BACnet I-Am replies...' if scanning else 'No BACnet/IP devices found. Press [2] Rescan or start [3] Simulator.'}{RESET}")
+        else:
+            for idx, d in enumerate(devs[: max(1, body_rows - 1)]):
+                mk = ">" if idx == self.bac_scan_idx else " "
+                row = f"{mk} {d.device_id:<8} {d.target:<22} {(d.object_name or '-')[:18]:<18} {d.vendor_name}"
+                left.append(f"{REVERSE}{BOLD}{ansi_pad(row, left_w)}{RESET}" if idx == self.bac_scan_idx else f"{FG_BRIGHT_GREEN}{row}{RESET}")
+        while len(left) < body_rows:
+            left.append("")
+
+        if cols >= 100:
+            right_w = cols - left_w - 3
+            doc: List[str] = []
+            if not sel:
+                doc = [f"{BOLD}{FG_CYAN}BACnet Device Inspector{RESET}", f"{DIM}Select a device and press [4] to browse its Object-List.{RESET}"]
+            else:
+                doc = [
+                    f"{BOLD}{FG_BRIGHT_CYAN}DEVICE {sel.device_id} ({sel.target}){RESET}",
+                    f"{FG_CYAN}Name:{RESET} {sel.object_name or '-'}   {FG_CYAN}Model:{RESET} {sel.model_name or '-'}",
+                    f"{FG_CYAN}Vendor:{RESET} {sel.vendor_name} ({sel.vendor_id})   {FG_CYAN}FW:{RESET} {sel.firmware or '-'}",
+                    f"{FG_CYAN}Max APDU:{RESET} {sel.max_apdu}   {FG_CYAN}RTT:{RESET} {sel.rtt_ms or '-'} ms",
+                    "",
+                ]
+                pts = objs_map.get(sel.device_id)
+                if pts is None:
+                    doc.append(f"{DIM}Press [4] to read Device Object-List & Present-Values.{RESET}")
+                else:
+                    doc.append(f"{BOLD}{FG_BRIGHT_YELLOW}Objects ({len(pts)}):{RESET}")
+                    for p in pts:
+                        doc.append(f"  {FG_CYAN}{p.key:<8}{RESET} {p.object_name:<20} {FG_BRIGHT_GREEN}{p.present_value}{RESET} {DIM}{p.units}{RESET}")
+            view_r = doc[self.bac_scan_detail_scroll : self.bac_scan_detail_scroll + body_rows]
+            while len(view_r) < body_rows:
+                view_r.append("")
+            body = [f"{ansi_pad(left[i], left_w)} {DIM}|{RESET} {ansi_pad(view_r[i], right_w)}" for i in range(body_rows)]
+        else:
+            body = [ansi_truncate(ln, cols) for ln in left[:body_rows]]
+        return header + body + footer
+
+    def _bacnet_poll_fields(self) -> List[dict]:
+        return [
+            {"key": "ip", "section": "1. Target Device", "label": "Device IP", "kind": "text", "hint": "BACnet/IP controller IP (e.g. 127.0.0.1)"},
+            {"key": "port", "section": "1. Target Device", "label": "UDP Port", "kind": "int", "hint": "Default 47808"},
+            {"key": "points", "section": "2. Points (Object:Inst)", "label": "Points List", "kind": "text", "hint": "Comma-separated: AI:0, AI:1, AV:0, BI:0"},
+            {"key": "interval", "section": "3. Polling", "label": "Interval (s)", "kind": "float", "hint": "Seconds between polls (e.g. 1.0)"},
+            {"key": "count", "section": "3. Polling", "label": "Cycles (0=Cont)", "kind": "int", "hint": "0 = continuous polling"},
+            {"key": "timeout", "section": "3. Polling", "label": "Timeout (s)", "kind": "float", "hint": "Per-read UDP timeout"},
+            {"key": "start", "section": "4. Action", "label": "Start BACnet Polling", "kind": "action", "hint": "Press [Enter] or [Space] to poll"},
+        ]
+
+    def _start_bac_poll(self) -> None:
+        self._stop_bac_poll()
+        cancel_ev = threading.Event()
+        self.bac_poll_cancel = cancel_ev
+        with self._lock:
+            self.bac_poll_result = BacnetPollResult(ip=self.bac_poll_ip, port=self.bac_poll_port, points_spec=self.bac_poll_points, count=self.bac_poll_count, interval_sec=self.bac_poll_interval)
+            self.bac_poll_idx = 0
+            self.bac_polling = True
+
+        def _on_sample(s: BacnetPollSample) -> None:
+            with self._lock:
+                if self.bac_poll_result:
+                    self.bac_poll_result.samples.append(s)
+                    self.bac_poll_idx = len(self.bac_poll_result.samples) - 1
+            self._feed_trend_bacnet_sample(s)
+
+        def _worker() -> None:
+            try:
+                poll_bacnet_points(
+                    ip=self.bac_poll_ip,
+                    points_spec=self.bac_poll_points,
+                    port=self.bac_poll_port,
+                    interval_sec=self.bac_poll_interval,
+                    count=self.bac_poll_count,
+                    timeout_sec=self.bac_poll_timeout,
+                    stop_event=cancel_ev,
+                    on_sample=_on_sample,
+                )
+            except Exception as exc:
+                self._set_status(f"BACnet poll error: {exc}")
+            finally:
+                with self._lock:
+                    self.bac_polling = False
+
+        self.bac_poll_thread = threading.Thread(target=_worker, daemon=True)
+        self.bac_poll_thread.start()
+        self._set_status(f"Polling BACnet {self.bac_poll_ip}:{self.bac_poll_port} [{self.bac_poll_points}]...")
+
+    def _commit_bac_poll_setup(self) -> bool:
+        try:
+            self.bac_poll_ip = (self.bac_poll_form.get("ip") or "127.0.0.1").strip()
+            self.bac_poll_port = max(1, min(65535, int((self.bac_poll_form.get("port") or "47808").strip())))
+            self.bac_poll_points = (self.bac_poll_form.get("points") or "AI:0, AV:0").strip()
+            self.bac_poll_interval = max(0.1, float((self.bac_poll_form.get("interval") or "1.0").strip()))
+            self.bac_poll_count = max(0, int((self.bac_poll_form.get("count") or "0").strip()))
+            self.bac_poll_timeout = max(0.2, float((self.bac_poll_form.get("timeout") or "1.5").strip()))
+            self._sync_bac_poll_form()
+        except ValueError as exc:
+            self._set_status(f"BACnet poll setup error: {exc}")
+            return False
+        self.mode = "bacnet_poll"
+        self._start_bac_poll()
+        return True
+
+    def _handle_bacnet_poll_setup_key(self, key: str) -> bool:
+        return self._handle_generic_setup_key(
+            key, self._bacnet_poll_fields(), "bac_poll_setup_cursor", self.bac_poll_form,
+            self.bac_poll_origin, lambda _k, _s: None, self._commit_bac_poll_setup,
+        )
+
+    def _build_bacnet_poll_setup(self, cols: int, rows: int) -> List[str]:
+        return self._build_generic_setup(
+            "BACnet/IP Poller Setup", self._bacnet_poll_fields(), self.bac_poll_setup_cursor,
+            lambda k: ">>> START BACnet POLLER <<<" if k == "start" else self.bac_poll_form.get(k, ""), cols, rows,
+        )
+
+    def _handle_bacnet_poll_key(self, key: str) -> bool:
+        if self.bac_poll_prompt:
+            if key == "ESC":
+                self.bac_poll_prompt = False
+                self.bac_poll_prompt_buf = ""
+                return False
+            if key == "ENTER":
+                raw = self.bac_poll_prompt_buf.strip()
+                self.bac_poll_prompt = False
+                self.bac_poll_prompt_buf = ""
+                if raw and "=" in raw:
+                    try:
+                        left, right = raw.split("=", 1)
+                        prio: Optional[int] = None
+                        if "@" in right:
+                            val_s, p_s = right.split("@", 1)
+                            prio = int(p_s.strip())
+                        else:
+                            val_s = right
+                        ot, inst = bacnet_parse_object_ref(left.strip())
+                        ok, err, rtt = bacnet_write_property(self.bac_poll_ip, ot, inst, val_s.strip(), priority=prio, port=self.bac_poll_port)
+                        self._set_status(f"WriteProperty {left.strip()}={val_s.strip()} -> {'OK' if ok else err} ({rtt:.1f}ms)")
+                    except Exception as exc:
+                        self._set_status(f"WriteProperty error: {exc}")
+                return False
+            if key == "BACKSPACE":
+                self.bac_poll_prompt_buf = self.bac_poll_prompt_buf[:-1]
+            elif len(key) == 1 and key.isprintable():
+                self.bac_poll_prompt_buf += key
+            return False
+
+        if key in ("0", "ESC"):
+            self._stop_bac_poll()
+            self.mode = "bacnet_menu"
+            return False
+        if key == "1":
+            self._stop_bac_poll()
+            self.bac_poll_origin = "bacnet_poll"
+            self._sync_bac_poll_form()
+            self.mode = "bacnet_poll_setup"
+            return False
+        if key == "2":
+            self._start_bac_poll()
+            return False
+        if key == "3":
+            self._stop_bac_poll()
+            self._set_status("Stopped BACnet polling.")
+            return False
+        if key == "4":
+            self.bac_poll_prompt = True
+            self.bac_poll_prompt_buf = "AV:0=25.0@8"
+            return False
+        if key == "7":
+            self._open_trend_view("bacnet")
+            return False
+        if key == "9" and self.bac_poll_result:
+            self.export_source = "bacnet_poll"
+            self.mode = "export"
+            return False
+        with self._lock:
+            n = len(self.bac_poll_result.samples) if self.bac_poll_result else 0
+        if key == "UP" and self.bac_poll_idx > 0:
+            self.bac_poll_idx -= 1
+        elif key == "DOWN" and n and self.bac_poll_idx < n - 1:
+            self.bac_poll_idx += 1
+        return False
+
+    def _build_bacnet_poll_view(self, cols: int, rows: int) -> List[str]:
+        with self._lock:
+            res = self.bac_poll_result
+            samples = list(res.samples) if res else []
+            polling = self.bac_polling
+        st = f"{FG_YELLOW}POLLING{RESET}" if polling else f"{FG_GREEN}IDLE{RESET}"
+        header = [
+            f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — BACnet/IP Poller & Writer {RESET}  "
+            f"{FG_CYAN}{self.bac_poll_ip}:{self.bac_poll_port}{RESET}  {st}",
+            f"  {FG_CYAN}Points:{RESET} {self.bac_poll_points}   {FG_BRIGHT_GREEN}Samples:{RESET} {len(samples)}",
+            f"{DIM}{'-' * cols}{RESET}",
+        ]
+        if self.bac_poll_prompt:
+            msg_line = f"{BG_DARK}{FG_BRIGHT_YELLOW} WriteProperty (OBJ:INST=VAL[@PRIO], use 'null' to relinquish): {self.bac_poll_prompt_buf}_ {RESET}"
+        elif self.status_message and (time.monotonic() - self.status_ts) < 10.0:
+            msg_line = f"{FG_BRIGHT_YELLOW}>> {self.status_message}{RESET}"
+        else:
+            msg_line = f"{DIM}[4] WriteProperty (e.g. AV:0=25.5@8 or AV:0=null@8)  |  [7] Live Trend + CSV  |  [9] Export{RESET}"
+        keys = f"{BOLD}[1]{RESET}Setup {BOLD}[2]{RESET}Start {BOLD}[3]{RESET}Stop {BOLD}[4]{RESET}Write {BOLD}[7]{RESET}Trend {BOLD}[9]{RESET}Export {BOLD}[0]{RESET}Menu"
+        footer = [f"{DIM}{'-' * cols}{RESET}", msg_line, f"{BG_DARK}{FG_BRIGHT_WHITE} {keys}{RESET}"]
+        body_rows = max(6, rows - len(header) - len(footer))
+
+        lines = [f"{BOLD}{FG_CYAN}  {'#':<5} {'TIME':<12} {'OK':<4} {'RTT':>7}  {'PRESENT VALUES'}{RESET}"]
+        show = samples[-(body_rows - 1) :] if samples else []
+        if not show:
+            lines.append(f"  {DIM}Waiting for BACnet ReadProperty samples...{RESET}")
+        else:
+            for s in reversed(show):
+                vals = ", ".join(f"{k}={v}" for k, v in s.values.items()) if s.values else (s.error or "-")
+                col = FG_BRIGHT_GREEN if s.ok else FG_RED
+                lines.append(f"  {col}#{s.seq:<4} {s.timestamp:<12} {'OK' if s.ok else 'ERR':<4} {(s.rtt_ms or 0):>6.1f}ms  {vals}{RESET}")
+        while len(lines) < body_rows:
+            lines.append("")
+        return header + [ansi_truncate(x, cols) for x in lines[:body_rows]] + footer
+
+    def _bacnet_sim_fields(self) -> List[dict]:
+        return [
+            {"key": "bind", "section": "1. Virtual Controller", "label": "Bind IP", "kind": "text", "hint": "0.0.0.0 (all NICs) or 127.0.0.1"},
+            {"key": "port", "section": "1. Virtual Controller", "label": "UDP Port", "kind": "int", "hint": "Default 47808 (0xBAC0)"},
+            {"key": "device_id", "section": "1. Virtual Controller", "label": "Device Instance", "kind": "int", "hint": "Unique BACnet Device ID (e.g. 1234)"},
+            {"key": "name", "section": "1. Virtual Controller", "label": "Device Name", "kind": "text", "hint": "Object-Name reported in ReadProperty"},
+            {"key": "pattern", "section": "2. Waveform", "label": "Value Pattern", "kind": "choice", "hint": "←/→ static / sine / increment / random"},
+            {"key": "interval", "section": "2. Waveform", "label": "Update Tick (s)", "kind": "float", "hint": "Seconds between waveform updates"},
+            {"key": "start", "section": "3. Action", "label": "Start BACnet Simulator", "kind": "action", "hint": "Press [Enter] or [Space] to start"},
+        ]
+
+    def _cycle_bac_sim_field(self, key: str, step: int) -> None:
+        if key == "pattern":
+            idx = (BACNET_SIM_PATTERNS.index(self.bac_sim_pattern) + step) % len(BACNET_SIM_PATTERNS)
+            self.bac_sim_pattern = BACNET_SIM_PATTERNS[idx]
+
+    def _start_bac_sim(self) -> bool:
+        self._stop_bac_sim()
+        try:
+            sim = BacnetSimDevice(
+                bind_host=self.bac_sim_bind,
+                port=self.bac_sim_port,
+                device_id=self.bac_sim_dev_id,
+                device_name=self.bac_sim_name,
+                pattern=self.bac_sim_pattern,
+                update_interval_sec=self.bac_sim_interval,
+            )
+            sim.start()
+            self.bac_sim_device = sim
+            self.bac_sim_port = sim.bound_port
+            self._set_status(f"BACnet Simulator running: Device {sim.device_id} on UDP {sim.bind_host}:{sim.bound_port}")
+            return True
+        except Exception as exc:
+            self._set_status(f"BACnet Sim start error: {exc}")
+            return False
+
+    def _commit_bac_sim_setup(self) -> bool:
+        try:
+            self.bac_sim_bind = (self.bac_sim_form.get("bind") or "0.0.0.0").strip()
+            self.bac_sim_port = max(0, min(65535, int((self.bac_sim_form.get("port") or "47808").strip())))
+            self.bac_sim_dev_id = max(0, min(4194302, int((self.bac_sim_form.get("device_id") or "1234").strip())))
+            self.bac_sim_name = (self.bac_sim_form.get("name") or "GBScanner-HVAC-Sim").strip()
+            self.bac_sim_interval = max(0.2, float((self.bac_sim_form.get("interval") or "0.8").strip()))
+            self._sync_bac_sim_form()
+        except ValueError as exc:
+            self._set_status(f"BACnet Sim setup error: {exc}")
+            return False
+        if not self._start_bac_sim():
+            return False
+        self.mode = "bacnet_sim"
+        return True
+
+    def _handle_bacnet_sim_setup_key(self, key: str) -> bool:
+        return self._handle_generic_setup_key(
+            key, self._bacnet_sim_fields(), "bac_sim_setup_cursor", self.bac_sim_form,
+            self.bac_sim_origin, self._cycle_bac_sim_field, self._commit_bac_sim_setup,
+        )
+
+    def _build_bacnet_sim_setup(self, cols: int, rows: int) -> List[str]:
+        def _val(k: str) -> str:
+            if k == "pattern":
+                return self.bac_sim_pattern.upper()
+            if k == "start":
+                return ">>> START BACnet SIMULATOR <<<"
+            return self.bac_sim_form.get(k, "")
+        return self._build_generic_setup("BACnet/IP Device Simulator Setup", self._bacnet_sim_fields(), self.bac_sim_setup_cursor, _val, cols, rows)
+
+    def _handle_bacnet_sim_key(self, key: str) -> bool:
+        pts = self.bac_sim_device.get_points_snapshot() if self.bac_sim_device else []
+        if self.bac_sim_prompt:
+            if key == "ESC":
+                self.bac_sim_prompt = False
+                self.bac_sim_prompt_buf = ""
+                return False
+            if key == "ENTER":
+                raw = self.bac_sim_prompt_buf.strip()
+                self.bac_sim_prompt = False
+                self.bac_sim_prompt_buf = ""
+                if self.bac_sim_device and pts and 0 <= self.bac_sim_pt_idx < len(pts) and raw:
+                    pt = pts[self.bac_sim_pt_idx]
+                    self.bac_sim_device.set_point_value(pt["key"], raw)
+                    self._set_status(f"Updated {pt['key']} ({pt['name']}) = {raw}")
+                return False
+            if key == "BACKSPACE":
+                self.bac_sim_prompt_buf = self.bac_sim_prompt_buf[:-1]
+            elif len(key) == 1 and key.isprintable():
+                self.bac_sim_prompt_buf += key
+            return False
+
+        if key in ("0", "ESC"):
+            self.mode = "bacnet_menu"
+            return False
+        if key == "1":
+            self.bac_sim_origin = "bacnet_sim"
+            self._sync_bac_sim_form()
+            self.mode = "bacnet_sim_setup"
+            return False
+        if key == "2":
+            self._start_bac_sim()
+            return False
+        if key == "3":
+            self._stop_bac_sim()
+            self._set_status("Stopped BACnet Simulator.")
+            return False
+        if key == "4" and self.bac_sim_device:
+            idx = (BACNET_SIM_PATTERNS.index(self.bac_sim_pattern) + 1) % len(BACNET_SIM_PATTERNS)
+            self.bac_sim_pattern = BACNET_SIM_PATTERNS[idx]
+            self.bac_sim_device.set_pattern(self.bac_sim_pattern)
+            self._set_status(f"BACnet Sim pattern -> {self.bac_sim_pattern.upper()}")
+            return False
+        if key in ("5", "ENTER") and self.bac_sim_device and pts:
+            self.bac_sim_prompt = True
+            self.bac_sim_prompt_buf = str(pts[self.bac_sim_pt_idx]["value"])
+            return False
+        if key == "7":
+            self._open_trend_view("bacnet_sim")
+            return False
+        if key == "UP" and self.bac_sim_pt_idx > 0:
+            self.bac_sim_pt_idx -= 1
+        elif key == "DOWN" and pts and self.bac_sim_pt_idx < len(pts) - 1:
+            self.bac_sim_pt_idx += 1
+        return False
+
+    def _build_bacnet_sim_view(self, cols: int, rows: int) -> List[str]:
+        sim = self.bac_sim_device
+        st = sim.get_stats() if sim else {"running": False, "points": [], "requests": 0, "who_is": 0, "reads": 0, "writes": 0}
+        pts = st["points"]
+        logs = sim.get_recent_logs(20) if sim else []
+        run_lbl = f"{FG_BRIGHT_GREEN}RUNNING{RESET}" if st["running"] else f"{FG_RED}STOPPED{RESET}"
+        header = [
+            f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — BACnet/IP Device Simulator {RESET}  "
+            f"Dev {self.bac_sim_dev_id} @ {self.bac_sim_bind}:{self.bac_sim_port}  {run_lbl}",
+            f"  {FG_CYAN}Pattern:{RESET} {self.bac_sim_pattern.upper()}  {FG_CYAN}Who-Is:{RESET} {st['who_is']}  "
+            f"{FG_CYAN}Reads:{RESET} {st['reads']}  {FG_CYAN}Writes:{RESET} {st['writes']}",
+            f"{DIM}{'-' * cols}{RESET}",
+        ]
+        if self.bac_sim_prompt and pts:
+            msg_line = f"{BG_DARK}{FG_BRIGHT_YELLOW} Set {pts[self.bac_sim_pt_idx]['key']} value: {self.bac_sim_prompt_buf}_ [Enter] Apply {RESET}"
+        elif self.status_message and (time.monotonic() - self.status_ts) < 10.0:
+            msg_line = f"{FG_BRIGHT_YELLOW}>> {self.status_message}{RESET}"
+        else:
+            msg_line = f"{DIM}↑/↓ Select Point  |  [4] Cycle Pattern  |  [5]/[Enter] Edit Value  |  [7] Live Trend{RESET}"
+        keys = f"{BOLD}[1]{RESET}Setup {BOLD}[2]{RESET}Start {BOLD}[3]{RESET}Stop {BOLD}[4]{RESET}Pattern {BOLD}[5]{RESET}Edit {BOLD}[7]{RESET}Trend {BOLD}[0]{RESET}Menu"
+        footer = [f"{DIM}{'-' * cols}{RESET}", msg_line, f"{BG_DARK}{FG_BRIGHT_WHITE} {keys}{RESET}"]
+        body_rows = max(6, rows - len(header) - len(footer))
+
+        if pts:
+            self.bac_sim_pt_idx = max(0, min(self.bac_sim_pt_idx, len(pts) - 1))
+        left_w = max(50, int(cols * 0.56)) if cols >= 100 else cols
+        left = [f"{BOLD}{FG_CYAN}  {'POINT':<8} {'NAME':<20} {'VALUE':>10} {'UNIT':<6} {'WR/PRIO'}{RESET}"]
+        for idx, p in enumerate(pts):
+            mk = ">" if idx == self.bac_sim_pt_idx else " "
+            wr = f"W(P{p['active_priority']})" if p["active_priority"] else ("W" if p["writable"] else "RO")
+            row = f"{mk} {p['key']:<8} {p['name']:<20} {str(p['value']):>10} {p['units']:<6} {wr}"
+            left.append(f"{REVERSE}{BOLD}{ansi_pad(row, left_w)}{RESET}" if idx == self.bac_sim_pt_idx else f"{FG_BRIGHT_WHITE}{row}{RESET}")
+        while len(left) < body_rows:
+            left.append("")
+
+        if cols >= 100:
+            right_w = cols - left_w - 3
+            right = [f"{BOLD}{FG_CYAN}Recent BACnet Requests:{RESET}"]
+            for lg in reversed(logs[-(body_rows - 1) :]):
+                c = FG_BRIGHT_GREEN if lg["ok"] else FG_RED
+                right.append(f"{c}{lg['timestamp']} {lg['service']:<12} {lg['detail']}{RESET}")
+            while len(right) < body_rows:
+                right.append("")
+            body = [f"{ansi_pad(left[i], left_w)} {DIM}|{RESET} {ansi_pad(right[i], right_w)}" for i in range(body_rows)]
+        else:
+            body = [ansi_truncate(x, cols) for x in left[:body_rows]]
+        return header + body + footer
+
+    # =========================================================================
+    # EtherNet/IP (ODVA CIP) Suite (Menu, Discovery, Poller/Writer, Simulator)
+    # =========================================================================
+
+    def _sync_eip_scan_form(self) -> None:
+        self.eip_scan_form = {
+            "target": self.eip_scan_target,
+            "port": str(self.eip_scan_port),
+            "timeout": str(self.eip_scan_timeout),
+        }
+
+    def _sync_eip_poll_form(self) -> None:
+        self.eip_poll_form = {
+            "ip": self.eip_poll_ip,
+            "port": str(self.eip_poll_port),
+            "targets": self.eip_poll_targets,
+            "slot": self.eip_poll_slot,
+            "interval": str(self.eip_poll_interval),
+            "count": str(self.eip_poll_count),
+            "timeout": str(self.eip_poll_timeout),
+        }
+
+    def _sync_eip_sim_form(self) -> None:
+        self.eip_sim_form = {
+            "bind": self.eip_sim_bind,
+            "port": str(self.eip_sim_port),
+            "name": self.eip_sim_name,
+            "interval": str(self.eip_sim_interval),
+        }
+
+    def _stop_eip_scan(self) -> None:
+        if self.eip_scan_cancel:
+            self.eip_scan_cancel.set()
+        if self.eip_scan_thread and self.eip_scan_thread.is_alive():
+            self.eip_scan_thread.join(timeout=1.0)
+        with self._lock:
+            self.eip_scanning = False
+
+    def _stop_eip_poll(self) -> None:
+        if self.eip_poll_cancel:
+            self.eip_poll_cancel.set()
+        if self.eip_poll_thread and self.eip_poll_thread.is_alive():
+            self.eip_poll_thread.join(timeout=1.0)
+        with self._lock:
+            self.eip_polling = False
+
+    def _stop_eip_sim(self) -> None:
+        if self.eip_sim_device:
+            try:
+                self.eip_sim_device.stop()
+            except Exception:
+                pass
+            self.eip_sim_device = None
+
+    def _eip_menu_items(self) -> List[Tuple[str, str, str]]:
+        sim_tag = " [RUNNING]" if (self.eip_sim_device and self.eip_sim_device.is_running) else ""
+        return [
+            ("1", "Device Discovery (ListIdentity)", self._tr("Broadcast/Unicast UDP 44818 ListIdentity -> Vendor, Product, Serial", "Quét UDP 44818 ListIdentity -> Hãng, Sản phẩm, Serial, Revision")),
+            ("2", "Tag / CIP Poller & Write", self._tr("Poll Logix Tags or CIP Class/Inst/Attr over TCP 44818 + Write & Trend", "Đọc Tag Logix hoặc CIP Class/Inst/Attr qua TCP 44818 + Ghi & Trend")),
+            ("3", f"EtherNet/IP PLC Simulator{sim_tag}", self._tr("Dual UDP+TCP 44818 virtual PLC (ListIdentity, CIP Assembly, Logix Tags)", "Giả lập PLC ảo UDP+TCP 44818 (ListIdentity, CIP Assembly, Logix Tags)")),
+            ("0", "Back to Main Menu", self._tr("Return to Main Menu", "Quay về Menu chính")),
+        ]
+
+    def _handle_eip_menu_key(self, key: str) -> bool:
+        items = self._eip_menu_items()
+        if key in ("0", "ESC"):
+            self.mode = "home_menu"
+            return False
+        if key == "1":
+            self._sync_eip_scan_form()
+            self.eip_scan_setup_cursor = 0
+            self.eip_scan_origin = "eip_menu"
+            self.mode = "eip_scan_setup"
+            return False
+        if key == "2":
+            self._sync_eip_poll_form()
+            self.eip_poll_setup_cursor = 0
+            self.eip_poll_origin = "eip_menu"
+            self.mode = "eip_poll_setup"
+            return False
+        if key == "3":
+            if self.eip_sim_device and self.eip_sim_device.is_running:
+                self.mode = "eip_sim"
+            else:
+                self._sync_eip_sim_form()
+                self.eip_sim_setup_cursor = 0
+                self.eip_sim_origin = "eip_menu"
+                self.mode = "eip_sim_setup"
+            return False
+        if key == "UP":
+            self.eip_menu_cursor = (self.eip_menu_cursor - 1) % len(items)
+        elif key in ("DOWN", "TAB"):
+            self.eip_menu_cursor = (self.eip_menu_cursor + 1) % len(items)
+        elif key in ("ENTER", " "):
+            return self._handle_eip_menu_key(items[self.eip_menu_cursor][0])
+        return False
+
+    def _build_eip_menu(self, cols: int, rows: int) -> List[str]:
+        items = self._eip_menu_items()
+        header = [
+            f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — EtherNet/IP Suite (ODVA CIP) {RESET}",
+            f"  {DIM}{self._tr('Press [1]..[3] or ↑/↓ + Enter · [0] Back to Main Menu', 'Chọn chức năng [1]..[3] hoặc ↑/↓ + Enter · [0] Quay về Menu chính')}{RESET}",
+            f"{DIM}{'-' * cols}{RESET}",
+        ]
+        body: List[str] = ["", f"  {BOLD}{FG_BRIGHT_CYAN}ETHERNET/IP (TCP/UDP 44818) DIAGNOSTICS & PLC SIMULATOR{RESET}", ""]
+        for idx, (num, title, desc) in enumerate(items):
+            if num == "0":
+                body.append("")
+            row = f"  [{num}]  {title:<32}  {desc}"
+            if idx == self.eip_menu_cursor:
+                body.append(f"{REVERSE}{BOLD}{ansi_pad(row, cols)}{RESET}")
+            else:
+                body.append(f"  {FG_BRIGHT_GREEN if num != '0' else FG_YELLOW}{BOLD}[{num}]{RESET}  {BOLD}{title:<32}{RESET}  {DIM}{desc}{RESET}")
+        footer = [
+            f"{DIM}{'-' * cols}{RESET}",
+            f"{BG_DARK}{FG_BRIGHT_WHITE} {BOLD}[1]{RESET}ListIdentity  {BOLD}[2]{RESET}Tag/CIP Poll  {BOLD}[3]{RESET}PLC Simulator  {BOLD}[0]{RESET}Main Menu{RESET}",
+        ]
+        avail = max(4, rows - len(header) - len(footer))
+        while len(body) < avail:
+            body.append("")
+        return header + body[:avail] + footer
+
+    def _eip_scan_fields(self) -> List[dict]:
+        return [
+            {"key": "target", "section": "1. ListIdentity Target", "label": "Broadcast / IP", "kind": "text", "hint": "255.255.255.255, subnet .255, or IP (127.0.0.1)"},
+            {"key": "port", "section": "1. ListIdentity Target", "label": "UDP Port", "kind": "int", "hint": "Default 44818 (0xAF12)"},
+            {"key": "timeout", "section": "1. ListIdentity Target", "label": "Listen Timeout (s)", "kind": "float", "hint": "Seconds to collect ListIdentity replies"},
+            {"key": "start", "section": "2. Action", "label": "Start ListIdentity Scan", "kind": "action", "hint": "Press [Enter] or [Space] to discover PLCs"},
+        ]
+
+    def _start_eip_scan(self) -> None:
+        self._stop_eip_scan()
+        cancel_ev = threading.Event()
+        self.eip_scan_cancel = cancel_ev
+        with self._lock:
+            self.eip_scan_result = EipScanResult(target=self.eip_scan_target, port=self.eip_scan_port)
+            self.eip_scan_idx = 0
+            self.eip_scanning = True
+
+        def _worker() -> None:
+            try:
+                res = discover_eip_devices(
+                    target=self.eip_scan_target,
+                    port=self.eip_scan_port,
+                    timeout_sec=self.eip_scan_timeout,
+                    stop_event=cancel_ev,
+                )
+                with self._lock:
+                    self.eip_scan_result = res
+                self._set_status(f"EtherNet/IP ListIdentity done: {res.online_count} device(s) in {res.elapsed_sec:.2f}s.")
+            except Exception as exc:
+                self._set_status(f"EtherNet/IP scan error: {exc}")
+            finally:
+                with self._lock:
+                    self.eip_scanning = False
+
+        self.eip_scan_thread = threading.Thread(target=_worker, daemon=True)
+        self.eip_scan_thread.start()
+        self._set_status(f"Sending EtherNet/IP ListIdentity to {self.eip_scan_target}:{self.eip_scan_port}...")
+
+    def _commit_eip_scan_setup(self) -> bool:
+        try:
+            self.eip_scan_target = (self.eip_scan_form.get("target") or "255.255.255.255").strip() or "255.255.255.255"
+            self.eip_scan_port = max(1, min(65535, int((self.eip_scan_form.get("port") or "44818").strip())))
+            self.eip_scan_timeout = max(0.3, float((self.eip_scan_form.get("timeout") or "2.0").strip()))
+            self._sync_eip_scan_form()
+        except ValueError as exc:
+            self._set_status(f"EtherNet/IP scan setup error: {exc}")
+            return False
+        self.mode = "eip_scan"
+        self._start_eip_scan()
+        return True
+
+    def _handle_eip_scan_setup_key(self, key: str) -> bool:
+        return self._handle_generic_setup_key(
+            key, self._eip_scan_fields(), "eip_scan_setup_cursor", self.eip_scan_form,
+            self.eip_scan_origin, lambda _k, _s: None, self._commit_eip_scan_setup,
+        )
+
+    def _build_eip_scan_setup(self, cols: int, rows: int) -> List[str]:
+        return self._build_generic_setup(
+            "EtherNet/IP Discovery Setup", self._eip_scan_fields(), self.eip_scan_setup_cursor,
+            lambda k: ">>> START ETHERNET/IP LISTIDENTITY <<<" if k == "start" else self.eip_scan_form.get(k, ""), cols, rows,
+        )
+
+    def _handle_eip_scan_key(self, key: str) -> bool:
+        if key in ("0", "ESC"):
+            self._stop_eip_scan()
+            self.mode = "eip_menu"
+            return False
+        if key == "1":
+            self._stop_eip_scan()
+            self.eip_scan_origin = "eip_scan"
+            self._sync_eip_scan_form()
+            self.mode = "eip_scan_setup"
+            return False
+        if key == "2":
+            self._start_eip_scan()
+            return False
+        if key == "3":
+            self._stop_eip_scan()
+            self._set_status("Stopped EtherNet/IP discovery.")
+            return False
+        with self._lock:
+            devs = list(self.eip_scan_result.devices) if self.eip_scan_result else []
+        if key in ("4", "ENTER") and devs and 0 <= self.eip_scan_idx < len(devs):
+            dev = devs[self.eip_scan_idx]
+            self.eip_poll_ip = dev.ip
+            self.eip_poll_port = dev.port
+            self._sync_eip_poll_form()
+            self.eip_poll_origin = "eip_scan"
+            self.mode = "eip_poll_setup"
+            return False
+        if key == "9" and self.eip_scan_result:
+            self.export_source = "eip_scan"
+            self.mode = "export"
+            return False
+        if key == "UP" and self.eip_scan_idx > 0:
+            self.eip_scan_idx -= 1
+        elif key == "DOWN" and devs and self.eip_scan_idx < len(devs) - 1:
+            self.eip_scan_idx += 1
+        return False
+
+    def _build_eip_scan_view(self, cols: int, rows: int) -> List[str]:
+        with self._lock:
+            res = self.eip_scan_result
+            devs = list(res.devices) if res else []
+            scanning = self.eip_scanning
+        st = f"{FG_YELLOW}SCANNING...{RESET}" if scanning else f"{FG_GREEN}DONE ({len(devs)} found){RESET}"
+        header = [
+            f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — EtherNet/IP Discovered Devices {RESET}  "
+            f"{FG_CYAN}Target:{RESET} {self.eip_scan_target}:{self.eip_scan_port}  {st}",
+            f"{DIM}{'-' * cols}{RESET}",
+        ]
+        msg_line = (
+            f"{FG_BRIGHT_YELLOW}>> {self.status_message}{RESET}"
+            if self.status_message and (time.monotonic() - self.status_ts) < 10.0
+            else f"{DIM}↑/↓ Select Device  |  [4]/[Enter] Open Tag/CIP Poller  |  [9] Export{RESET}"
+        )
+        keys = f"{BOLD}[1]{RESET}Setup  {BOLD}[2]{RESET}Rescan  {BOLD}[3]{RESET}Stop  {BOLD}[4]{RESET}Poll Tags  {BOLD}[9]{RESET}Export  {BOLD}[0]{RESET}Menu"
+        footer = [f"{DIM}{'-' * cols}{RESET}", msg_line, f"{BG_DARK}{FG_BRIGHT_WHITE} {keys}{RESET}"]
+        body_rows = max(6, rows - len(header) - len(footer))
+
+        if devs:
+            self.eip_scan_idx = max(0, min(self.eip_scan_idx, len(devs) - 1))
+        lines = [f"{BOLD}{FG_CYAN}  {'IP:PORT':<22} {'PRODUCT':<22} {'VENDOR':<24} {'REV':<6} {'SERIAL'}{RESET}"]
+        if not devs:
+            lines.append(f"  {DIM}{'Waiting for ListIdentity replies...' if scanning else 'No EtherNet/IP devices found. Press [2] Rescan or start [3] Simulator.'}{RESET}")
+        else:
+            for idx, d in enumerate(devs[: max(1, body_rows - 1)]):
+                mk = ">" if idx == self.eip_scan_idx else " "
+                row = f"{mk} {d.target:<22} {(d.product_name or '-')[:22]:<22} {d.vendor_name[:24]:<24} {d.revision:<6} {d.serial_hex}"
+                lines.append(f"{REVERSE}{BOLD}{ansi_pad(row, cols)}{RESET}" if idx == self.eip_scan_idx else f"{FG_BRIGHT_GREEN}{row}{RESET}")
+        while len(lines) < body_rows:
+            lines.append("")
+        return header + [ansi_truncate(x, cols) for x in lines[:body_rows]] + footer
+
+    def _eip_poll_fields(self) -> List[dict]:
+        return [
+            {"key": "ip", "section": "1. Target PLC", "label": "PLC IP", "kind": "text", "hint": "EtherNet/IP PLC IP (e.g. 127.0.0.1)"},
+            {"key": "port", "section": "1. Target PLC", "label": "TCP Port", "kind": "int", "hint": "Default 44818"},
+            {"key": "mode", "section": "2. Access Mode", "label": "Mode", "kind": "choice", "hint": "←/→ TAG (Logix Symbolic) or CIP (Class/Inst/Attr)"},
+            {"key": "targets", "section": "2. Access Mode", "label": "Tags / CIP Paths", "kind": "text", "hint": "TAG: Temp_C, Setpoint  |  CIP: 4/100/3, 1/1/1"},
+            {"key": "slot", "section": "2. Access Mode", "label": "CPU Slot (Opt)", "kind": "int", "hint": "Backplane slot for ControlLogix (e.g. 0), empty = direct"},
+            {"key": "interval", "section": "3. Polling", "label": "Interval (s)", "kind": "float", "hint": "Seconds between polls"},
+            {"key": "count", "section": "3. Polling", "label": "Cycles (0=Cont)", "kind": "int", "hint": "0 = continuous polling"},
+            {"key": "timeout", "section": "3. Polling", "label": "Timeout (s)", "kind": "float", "hint": "TCP socket timeout"},
+            {"key": "start", "section": "4. Action", "label": "Start EtherNet/IP Poll", "kind": "action", "hint": "Press [Enter] or [Space] to poll"},
+        ]
+
+    def _cycle_eip_poll_field(self, key: str, step: int) -> None:
+        if key == "mode":
+            self.eip_poll_mode = "cip" if self.eip_poll_mode == "tag" else "tag"
+            if self.eip_poll_mode == "cip" and "Temp_C" in self.eip_poll_form.get("targets", ""):
+                self.eip_poll_form["targets"] = "4/100/3, 1/1/1, 1/1/5"
+            elif self.eip_poll_mode == "tag" and "4/100/3" in self.eip_poll_form.get("targets", ""):
+                self.eip_poll_form["targets"] = "Temp_C, Pressure_Bar, Speed_RPM, Setpoint"
+
+    def _start_eip_poll(self) -> None:
+        self._stop_eip_poll()
+        cancel_ev = threading.Event()
+        self.eip_poll_cancel = cancel_ev
+        slot_val = int(self.eip_poll_slot) if self.eip_poll_slot.isdigit() else None
+        with self._lock:
+            self.eip_poll_result = EipPollResult(
+                ip=self.eip_poll_ip, port=self.eip_poll_port, mode=self.eip_poll_mode,
+                target_spec=self.eip_poll_targets, count=self.eip_poll_count, interval_sec=self.eip_poll_interval,
+            )
+            self.eip_poll_idx = 0
+            self.eip_polling = True
+
+        def _on_sample(s: EipPollSample) -> None:
+            with self._lock:
+                if self.eip_poll_result:
+                    self.eip_poll_result.samples.append(s)
+                    self.eip_poll_idx = len(self.eip_poll_result.samples) - 1
+            self._feed_trend_eip_sample(s)
+
+        def _worker() -> None:
+            try:
+                poll_eip_targets(
+                    ip=self.eip_poll_ip,
+                    target_spec=self.eip_poll_targets,
+                    mode=self.eip_poll_mode,
+                    port=self.eip_poll_port,
+                    interval_sec=self.eip_poll_interval,
+                    count=self.eip_poll_count,
+                    timeout_sec=self.eip_poll_timeout,
+                    slot=slot_val,
+                    stop_event=cancel_ev,
+                    on_sample=_on_sample,
+                )
+            except Exception as exc:
+                self._set_status(f"EtherNet/IP poll error: {exc}")
+            finally:
+                with self._lock:
+                    self.eip_polling = False
+
+        self.eip_poll_thread = threading.Thread(target=_worker, daemon=True)
+        self.eip_poll_thread.start()
+        self._set_status(f"Polling EtherNet/IP {self.eip_poll_ip}:{self.eip_poll_port} ({self.eip_poll_mode.upper()})...")
+
+    def _commit_eip_poll_setup(self) -> bool:
+        try:
+            self.eip_poll_ip = (self.eip_poll_form.get("ip") or "127.0.0.1").strip()
+            self.eip_poll_port = max(1, min(65535, int((self.eip_poll_form.get("port") or "44818").strip())))
+            self.eip_poll_targets = (self.eip_poll_form.get("targets") or "Temp_C").strip()
+            self.eip_poll_slot = (self.eip_poll_form.get("slot") or "").strip()
+            self.eip_poll_interval = max(0.1, float((self.eip_poll_form.get("interval") or "1.0").strip()))
+            self.eip_poll_count = max(0, int((self.eip_poll_form.get("count") or "0").strip()))
+            self.eip_poll_timeout = max(0.2, float((self.eip_poll_form.get("timeout") or "2.0").strip()))
+            self._sync_eip_poll_form()
+        except ValueError as exc:
+            self._set_status(f"EtherNet/IP poll setup error: {exc}")
+            return False
+        self.mode = "eip_poll"
+        self._start_eip_poll()
+        return True
+
+    def _handle_eip_poll_setup_key(self, key: str) -> bool:
+        return self._handle_generic_setup_key(
+            key, self._eip_poll_fields(), "eip_poll_setup_cursor", self.eip_poll_form,
+            self.eip_poll_origin, self._cycle_eip_poll_field, self._commit_eip_poll_setup,
+        )
+
+    def _build_eip_poll_setup(self, cols: int, rows: int) -> List[str]:
+        def _val(k: str) -> str:
+            if k == "mode":
+                return "TAG (Logix Symbolic)" if self.eip_poll_mode == "tag" else "CIP (Class/Inst/Attr)"
+            if k == "start":
+                return ">>> START ETHERNET/IP POLLER <<<"
+            return self.eip_poll_form.get(k, "")
+        return self._build_generic_setup("EtherNet/IP Poller Setup", self._eip_poll_fields(), self.eip_poll_setup_cursor, _val, cols, rows)
+
+    def _handle_eip_poll_key(self, key: str) -> bool:
+        if self.eip_poll_prompt:
+            if key == "ESC":
+                self.eip_poll_prompt = False
+                self.eip_poll_prompt_buf = ""
+                return False
+            if key == "ENTER":
+                raw = self.eip_poll_prompt_buf.strip()
+                self.eip_poll_prompt = False
+                self.eip_poll_prompt_buf = ""
+                if raw and "=" in raw:
+                    try:
+                        tag, right = raw.split("=", 1)
+                        if ":" in right:
+                            val_s, dt = right.rsplit(":", 1)
+                        else:
+                            val_s, dt = right, "REAL"
+                        slot_val = int(self.eip_poll_slot) if self.eip_poll_slot.isdigit() else None
+                        with EipClient(self.eip_poll_ip, port=self.eip_poll_port, slot=slot_val) as cli:
+                            ok, err = cli.write_tag(tag.strip(), val_s.strip(), dt.strip().upper())
+                        self._set_status(f"WriteTag {tag.strip()}={val_s.strip()} ({dt.upper()}) -> {'OK' if ok else err}")
+                    except Exception as exc:
+                        self._set_status(f"WriteTag error: {exc}")
+                return False
+            if key == "BACKSPACE":
+                self.eip_poll_prompt_buf = self.eip_poll_prompt_buf[:-1]
+            elif len(key) == 1 and key.isprintable():
+                self.eip_poll_prompt_buf += key
+            return False
+
+        if key in ("0", "ESC"):
+            self._stop_eip_poll()
+            self.mode = "eip_menu"
+            return False
+        if key == "1":
+            self._stop_eip_poll()
+            self.eip_poll_origin = "eip_poll"
+            self._sync_eip_poll_form()
+            self.mode = "eip_poll_setup"
+            return False
+        if key == "2":
+            self._start_eip_poll()
+            return False
+        if key == "3":
+            self._stop_eip_poll()
+            self._set_status("Stopped EtherNet/IP polling.")
+            return False
+        if key == "4":
+            self.eip_poll_prompt = True
+            self.eip_poll_prompt_buf = "Setpoint=55.5:REAL"
+            return False
+        if key == "7":
+            self._open_trend_view("eip")
+            return False
+        if key == "9" and self.eip_poll_result:
+            self.export_source = "eip_poll"
+            self.mode = "export"
+            return False
+        return False
+
+    def _build_eip_poll_view(self, cols: int, rows: int) -> List[str]:
+        with self._lock:
+            res = self.eip_poll_result
+            samples = list(res.samples) if res else []
+            polling = self.eip_polling
+        st = f"{FG_YELLOW}POLLING{RESET}" if polling else f"{FG_GREEN}IDLE{RESET}"
+        header = [
+            f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — EtherNet/IP Poller ({self.eip_poll_mode.upper()}) {RESET}  "
+            f"{FG_CYAN}{self.eip_poll_ip}:{self.eip_poll_port}{RESET}  {st}",
+            f"  {FG_CYAN}Targets:{RESET} {self.eip_poll_targets}   {FG_BRIGHT_GREEN}Samples:{RESET} {len(samples)}",
+            f"{DIM}{'-' * cols}{RESET}",
+        ]
+        if self.eip_poll_prompt:
+            msg_line = f"{BG_DARK}{FG_BRIGHT_YELLOW} WriteTag (TAG=VAL:TYPE, e.g. Setpoint=55.5:REAL or Run_Cmd=1:BOOL): {self.eip_poll_prompt_buf}_ {RESET}"
+        elif self.status_message and (time.monotonic() - self.status_ts) < 10.0:
+            msg_line = f"{FG_BRIGHT_YELLOW}>> {self.status_message}{RESET}"
+        else:
+            msg_line = f"{DIM}[4] WriteTag  |  [7] Live Trend + CSV  |  [9] Export  |  [0] EtherNet/IP Menu{RESET}"
+        keys = f"{BOLD}[1]{RESET}Setup {BOLD}[2]{RESET}Start {BOLD}[3]{RESET}Stop {BOLD}[4]{RESET}WriteTag {BOLD}[7]{RESET}Trend {BOLD}[9]{RESET}Export {BOLD}[0]{RESET}Menu"
+        footer = [f"{DIM}{'-' * cols}{RESET}", msg_line, f"{BG_DARK}{FG_BRIGHT_WHITE} {keys}{RESET}"]
+        body_rows = max(6, rows - len(header) - len(footer))
+
+        lines = [f"{BOLD}{FG_CYAN}  {'#':<5} {'TIME':<12} {'OK':<4} {'RTT':>7}  {'VALUES'}{RESET}"]
+        show = samples[-(body_rows - 1) :] if samples else []
+        if not show:
+            lines.append(f"  {DIM}Waiting for EtherNet/IP samples...{RESET}")
+        else:
+            for s in reversed(show):
+                vals = ", ".join(f"{k}={v}" for k, v in s.values.items()) if s.values else (s.error or "-")
+                col = FG_BRIGHT_GREEN if s.ok else FG_RED
+                lines.append(f"  {col}#{s.seq:<4} {s.timestamp:<12} {'OK' if s.ok else 'ERR':<4} {(s.rtt_ms or 0):>6.1f}ms  {vals}{RESET}")
+        while len(lines) < body_rows:
+            lines.append("")
+        return header + [ansi_truncate(x, cols) for x in lines[:body_rows]] + footer
+
+    def _eip_sim_fields(self) -> List[dict]:
+        return [
+            {"key": "bind", "section": "1. Virtual PLC", "label": "Bind IP", "kind": "text", "hint": "0.0.0.0 (all NICs) or 127.0.0.1"},
+            {"key": "port", "section": "1. Virtual PLC", "label": "TCP/UDP Port", "kind": "int", "hint": "Default 44818"},
+            {"key": "name", "section": "1. Virtual PLC", "label": "Product Name", "kind": "text", "hint": "Reported in ListIdentity & Identity Obj"},
+            {"key": "pattern", "section": "2. Waveform", "label": "Value Pattern", "kind": "choice", "hint": "←/→ static / sine / increment / random"},
+            {"key": "interval", "section": "2. Waveform", "label": "Update Tick (s)", "kind": "float", "hint": "Seconds between waveform updates"},
+            {"key": "start", "section": "3. Action", "label": "Start PLC Simulator", "kind": "action", "hint": "Press [Enter] or [Space] to start"},
+        ]
+
+    def _cycle_eip_sim_field(self, key: str, step: int) -> None:
+        if key == "pattern":
+            idx = (EIP_SIM_PATTERNS.index(self.eip_sim_pattern) + step) % len(EIP_SIM_PATTERNS)
+            self.eip_sim_pattern = EIP_SIM_PATTERNS[idx]
+
+    def _start_eip_sim(self) -> bool:
+        self._stop_eip_sim()
+        try:
+            sim = EipSimDevice(
+                bind_host=self.eip_sim_bind,
+                port=self.eip_sim_port,
+                product_name=self.eip_sim_name,
+                pattern=self.eip_sim_pattern,
+                update_interval_sec=self.eip_sim_interval,
+            )
+            sim.start()
+            self.eip_sim_device = sim
+            self.eip_sim_port = sim.bound_port
+            self._set_status(f"EtherNet/IP Simulator running: {sim.product_name} on TCP+UDP {sim.bind_host}:{sim.bound_port}")
+            return True
+        except Exception as exc:
+            self._set_status(f"EtherNet/IP Sim start error: {exc}")
+            return False
+
+    def _commit_eip_sim_setup(self) -> bool:
+        try:
+            self.eip_sim_bind = (self.eip_sim_form.get("bind") or "0.0.0.0").strip()
+            self.eip_sim_port = max(0, min(65535, int((self.eip_sim_form.get("port") or "44818").strip())))
+            self.eip_sim_name = (self.eip_sim_form.get("name") or "GBScanner-EIP-Sim").strip()
+            self.eip_sim_interval = max(0.2, float((self.eip_sim_form.get("interval") or "0.8").strip()))
+            self._sync_eip_sim_form()
+        except ValueError as exc:
+            self._set_status(f"EtherNet/IP Sim setup error: {exc}")
+            return False
+        if not self._start_eip_sim():
+            return False
+        self.mode = "eip_sim"
+        return True
+
+    def _handle_eip_sim_setup_key(self, key: str) -> bool:
+        return self._handle_generic_setup_key(
+            key, self._eip_sim_fields(), "eip_sim_setup_cursor", self.eip_sim_form,
+            self.eip_sim_origin, self._cycle_eip_sim_field, self._commit_eip_sim_setup,
+        )
+
+    def _build_eip_sim_setup(self, cols: int, rows: int) -> List[str]:
+        def _val(k: str) -> str:
+            if k == "pattern":
+                return self.eip_sim_pattern.upper()
+            if k == "start":
+                return ">>> START ETHERNET/IP SIMULATOR <<<"
+            return self.eip_sim_form.get(k, "")
+        return self._build_generic_setup("EtherNet/IP PLC Simulator Setup", self._eip_sim_fields(), self.eip_sim_setup_cursor, _val, cols, rows)
+
+    def _handle_eip_sim_key(self, key: str) -> bool:
+        tags = self.eip_sim_device.get_tags_snapshot() if self.eip_sim_device else []
+        if self.eip_sim_prompt:
+            if key == "ESC":
+                self.eip_sim_prompt = False
+                self.eip_sim_prompt_buf = ""
+                return False
+            if key == "ENTER":
+                raw = self.eip_sim_prompt_buf.strip()
+                self.eip_sim_prompt = False
+                self.eip_sim_prompt_buf = ""
+                if self.eip_sim_device and tags and 0 <= self.eip_sim_tag_idx < len(tags) and raw:
+                    tg = tags[self.eip_sim_tag_idx]
+                    self.eip_sim_device.set_tag_value(tg["name"], raw)
+                    self._set_status(f"Updated tag {tg['name']} = {raw}")
+                return False
+            if key == "BACKSPACE":
+                self.eip_sim_prompt_buf = self.eip_sim_prompt_buf[:-1]
+            elif len(key) == 1 and key.isprintable():
+                self.eip_sim_prompt_buf += key
+            return False
+
+        if key in ("0", "ESC"):
+            self.mode = "eip_menu"
+            return False
+        if key == "1":
+            self.eip_sim_origin = "eip_sim"
+            self._sync_eip_sim_form()
+            self.mode = "eip_sim_setup"
+            return False
+        if key == "2":
+            self._start_eip_sim()
+            return False
+        if key == "3":
+            self._stop_eip_sim()
+            self._set_status("Stopped EtherNet/IP Simulator.")
+            return False
+        if key == "4" and self.eip_sim_device:
+            idx = (EIP_SIM_PATTERNS.index(self.eip_sim_pattern) + 1) % len(EIP_SIM_PATTERNS)
+            self.eip_sim_pattern = EIP_SIM_PATTERNS[idx]
+            self.eip_sim_device.set_pattern(self.eip_sim_pattern)
+            self._set_status(f"EtherNet/IP Sim pattern -> {self.eip_sim_pattern.upper()}")
+            return False
+        if key in ("5", "ENTER") and self.eip_sim_device and tags:
+            self.eip_sim_prompt = True
+            self.eip_sim_prompt_buf = str(tags[self.eip_sim_tag_idx]["value"])
+            return False
+        if key == "7":
+            self._open_trend_view("eip_sim")
+            return False
+        if key == "UP" and self.eip_sim_tag_idx > 0:
+            self.eip_sim_tag_idx -= 1
+        elif key == "DOWN" and tags and self.eip_sim_tag_idx < len(tags) - 1:
+            self.eip_sim_tag_idx += 1
+        return False
+
+    def _build_eip_sim_view(self, cols: int, rows: int) -> List[str]:
+        sim = self.eip_sim_device
+        st = sim.get_stats() if sim else {"running": False, "tags": [], "sessions": 0, "list_identity": 0, "reads": 0, "writes": 0}
+        tags = st["tags"]
+        logs = sim.get_recent_logs(20) if sim else []
+        run_lbl = f"{FG_BRIGHT_GREEN}RUNNING{RESET}" if st["running"] else f"{FG_RED}STOPPED{RESET}"
+        header = [
+            f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — EtherNet/IP PLC Simulator {RESET}  "
+            f"{self.eip_sim_name} @ {self.eip_sim_bind}:{self.eip_sim_port}  {run_lbl}",
+            f"  {FG_CYAN}Pattern:{RESET} {self.eip_sim_pattern.upper()}  {FG_CYAN}Sessions:{RESET} {st['sessions']}  "
+            f"{FG_CYAN}ListID:{RESET} {st['list_identity']}  {FG_CYAN}Reads:{RESET} {st['reads']}  {FG_CYAN}Writes:{RESET} {st['writes']}",
+            f"{DIM}{'-' * cols}{RESET}",
+        ]
+        if self.eip_sim_prompt and tags:
+            msg_line = f"{BG_DARK}{FG_BRIGHT_YELLOW} Set tag '{tags[self.eip_sim_tag_idx]['name']}' value: {self.eip_sim_prompt_buf}_ [Enter] Apply {RESET}"
+        elif self.status_message and (time.monotonic() - self.status_ts) < 10.0:
+            msg_line = f"{FG_BRIGHT_YELLOW}>> {self.status_message}{RESET}"
+        else:
+            msg_line = f"{DIM}↑/↓ Select Tag  |  [4] Cycle Pattern  |  [5]/[Enter] Edit Value  |  [7] Live Trend{RESET}"
+        keys = f"{BOLD}[1]{RESET}Setup {BOLD}[2]{RESET}Start {BOLD}[3]{RESET}Stop {BOLD}[4]{RESET}Pattern {BOLD}[5]{RESET}Edit {BOLD}[7]{RESET}Trend {BOLD}[0]{RESET}Menu"
+        footer = [f"{DIM}{'-' * cols}{RESET}", msg_line, f"{BG_DARK}{FG_BRIGHT_WHITE} {keys}{RESET}"]
+        body_rows = max(6, rows - len(header) - len(footer))
+
+        if tags:
+            self.eip_sim_tag_idx = max(0, min(self.eip_sim_tag_idx, len(tags) - 1))
+        left_w = max(48, int(cols * 0.54)) if cols >= 100 else cols
+        left = [f"{BOLD}{FG_CYAN}  {'TAG NAME':<22} {'TYPE':<8} {'VALUE':>14}{RESET}"]
+        for idx, t in enumerate(tags):
+            mk = ">" if idx == self.eip_sim_tag_idx else " "
+            row = f"{mk} {t['name']:<22} {t['type']:<8} {str(t['value']):>14}"
+            left.append(f"{REVERSE}{BOLD}{ansi_pad(row, left_w)}{RESET}" if idx == self.eip_sim_tag_idx else f"{FG_BRIGHT_WHITE}{row}{RESET}")
+        while len(left) < body_rows:
+            left.append("")
+
+        if cols >= 100:
+            right_w = cols - left_w - 3
+            right = [f"{BOLD}{FG_CYAN}Recent EtherNet/IP / CIP Requests:{RESET}"]
+            for lg in reversed(logs[-(body_rows - 1) :]):
+                c = FG_BRIGHT_GREEN if lg["ok"] else FG_RED
+                right.append(f"{c}{lg['timestamp']} {lg['service']:<14} {lg['detail']}{RESET}")
+            while len(right) < body_rows:
+                right.append("")
+            body = [f"{ansi_pad(left[i], left_w)} {DIM}|{RESET} {ansi_pad(right[i], right_w)}" for i in range(body_rows)]
+        else:
+            body = [ansi_truncate(x, cols) for x in left[:body_rows]]
+        return header + body + footer

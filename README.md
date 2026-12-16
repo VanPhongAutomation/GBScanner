@@ -49,14 +49,32 @@
   - Hỗ trợ đầy đủ **FC01, FC02, FC03, FC04 (Read)** và **FC05, FC06, FC15, FC16 (Write)** cho 4 vùng nhớ (`HR`, `IR`, `Coils`, `DI`).
   - Cho phép **gán giá trị tĩnh** trực tiếp trong TUI hoặc CLI (`--mb-sim-hr`, `--mb-sim-ir`, `--mb-sim-coils`, `--mb-sim-di`), đồng thời hỗ trợ **tự động sinh dữ liệu biến thiên** (`static`, `increment`, `sine`, `random`, `ramp`) và xem log request theo thời gian thực.
 
-### 6. Công cụ MQTT 3.1.1 toàn diện (`[4] MQTT Tools ▸`)
+### 6. Công cụ MQTT 3.1.1 & MQTT 5.0 toàn diện (`[4] MQTT Tools ▸`)
+- **Hỗ trợ cả MQTT 3.1.1 và MQTT 5.0 (`--mqtt-version auto|5.0|3.1.1`)**:
+  - Chế độ `auto` tự động đàm phán MQTT 5.0 và đọc **Broker Capabilities** (`Topic Alias Max`, `Max QoS`, `Retain`, `Wildcard`), tự động fallback về MQTT 3.1.1 nếu broker cũ hơn.
+  - Hỗ trợ thuộc tính **MQTT 5.0 Properties**: `Content-Type` (`--mqtt-content-type`), `Message Expiry Interval` (`--mqtt-msg-expiry`), `User Properties` (`--mqtt-user-prop "site=A1, unit=C"`), `Topic Alias`, và `Session Expiry`.
 - **MQTT Broker Scanner (`[4] → [1]` / `--mqtt-scan`)**:
-  - Quét các MQTT Broker online theo dải IP / CIDR trên cổng TCP (`1883`) hoặc TLS/SSL (`8883`), kiểm tra chế độ **Anonymous** hay **Auth Required**, tự đọc `$SYS/broker/version` và xuất `JSON / CSV / Markdown`.
+  - Quét các MQTT Broker online theo dải IP / CIDR trên cổng TCP (`1883`) hoặc TLS/SSL (`8883`), hiển thị phiên bản `v5.0`/`v3.1.1`, kiểm tra chế độ **Anonymous** hay **Auth Required**, tự đọc `$SYS/broker/version` và xuất `JSON / CSV / Markdown`.
 - **MQTT Client Sub / Pub & IoT Auto-Publisher (`[4] → [2]` / `--mqtt-sub` / `--mqtt-pub`)**:
-  - Tùy chỉnh đầy đủ Host, Port, TLS/SSL, Verify Cert, Client ID, Username/Password, KeepAlive, Subscribe Topics (hỗ trợ wildcard `+` / `#`), QoS 0/1, Retain.
-  - Xem live stream RX/TX (tự định dạng JSON), lọc topic, Publish thủ công hoặc bật **Auto-Publish** theo pattern (`static`, `increment`, `sine`, `random`, `json_sensor`) với template `{val}`, `{seq}`, `{ts}`.
-- **Mini MQTT Broker Simulator (`[4] → [3]` / `--mqtt-broker`)**:
-  - Giả lập MQTT 3.1.1 Broker đa client ngay trên máy (`0.0.0.0:1883` hoặc IP/Port tùy chọn) cho thiết bị IoT / PLC / Gateway kết nối thật, hỗ trợ wildcard `+`/`#`, `QoS 0/1`, `Retain`, `Last Will (LWT)`, tùy chọn Anonymous hoặc Username/Password, và broadcast message trực tiếp từ Broker.
+  - Tùy chỉnh đầy đủ Host, Port, Version (`auto/5.0/3.1.1`), TLS/SSL, Verify Cert, Client ID, Username/Password, KeepAlive, Subscribe Topics (wildcard `+` / `#`), QoS 0/1, Retain, và MQTT 5.0 Properties.
+  - Xem live stream RX/TX (tự định dạng JSON + hiển thị 5.0 Properties), lọc topic, Publish thủ công hoặc bật **Auto-Publish** theo pattern (`static`, `increment`, `sine`, `random`, `json_sensor`).
+- **Dual-Protocol Mini MQTT Broker Simulator (`[4] → [3]` / `--mqtt-broker`)**:
+  - Giả lập MQTT Broker đa client hỗ trợ đồng thời cả **MQTT 3.1.1 lẫn MQTT 5.0** ngay trên máy (`0.0.0.0:1883`) với wildcard `+`/`#`, `QoS 0/1`, `Retain`, `Last Will (LWT)`, `Topic Alias`, và chuyển tiếp 5.0 Properties giữa các client.
+
+### 6b. Công cụ BACnet/IP (`[7] BACnet/IP ▸` — UDP/47808 ASHRAE 135 Annex J)
+- **Device Discovery (`[7] → [1]` / `--bacnet-scan`)**: Gửi `Who-Is` Broadcast/Unicast nhận phản hồi `I-Am` (Device ID, Vendor, Max APDU, RTT), tự đọc tên thiết bị/Model/Firmware và duyệt toàn bộ `object-list` (`AI/AO/AV/BI/BO/BV/MSI/MSO/MSV`).
+- **Point Poller & Writer (`[7] → [2]` / `--bacnet-poll` / `--bacnet-write`)**: Đọc liên tục `present-value` nhiều điểm (VD: `AI:0, AI:1, AV:0, BI:0`), hỗ trợ **WriteProperty** kèm **Priority Array (1..16)** và **Relinquish (`null`)**, tích hợp trực tiếp **Live Trend + ghi CSV**.
+- **BACnet/IP Device Simulator (`[7] → [3]` / `--bacnet-sim`)**: Giả lập bộ điều khiển HVAC/BMS ảo trên UDP 47808 trả lời `Who-Is/I-Am`, `ReadProperty`, `WriteProperty` (hỗ trợ đầy đủ Priority Array 16 mức & sóng `sine/static/increment/random`).
+
+### 6c. Công cụ EtherNet/IP (`[8] EtherNet/IP ▸` — TCP/UDP 44818 ODVA CIP)
+- **Device Discovery (`[8] → [1]` / `--eip-scan`)**: Quét Broadcast/Unicast UDP 44818 `ListIdentity` phát hiện PLC/Adapter (Product Name, Vendor, Device Type, Revision, Serial Hex, RTT).
+- **Tag / CIP Poller & Writer (`[8] → [2]` / `--eip-poll` / `--eip-write`)**:
+  - Chế độ **`TAG` (Logix Symbolic)**: Đọc/ghi trực tiếp tag tượng trưng (`ReadTag 0x4C` / `WriteTag 0x4D`, hỗ trợ `REAL`, `DINT`, `INT`, `BOOL`, `STRING`, đường dẫn có dấu `.` / `[index]` và tùy chọn `--eip-slot` cho ControlLogix/CompactLogix).
+  - Chế độ **`CIP` (Explicit Messaging)**: Đọc/ghi bất kỳ đối tượng CIP nào theo `Class/Instance/Attribute` (VD: `4/100/3`, `1/1/1`), tích hợp **Live Trend + ghi CSV**.
+- **EtherNet/IP PLC Simulator (`[8] → [3]` / `--eip-sim`)**: Giả lập PLC ảo chạy song song UDP (`ListIdentity`) + TCP (`RegisterSession`, CIP Identity `0x01`, Assembly `0x04`, và các Logix Tag mẫu `Temp_C`, `Pressure_Bar`, `Speed_RPM`, `Counter`, `Setpoint`, `Run_Cmd`).
+
+### 6d. Giao diện Web UI (`--web`) & Đa ngôn ngữ EN / VI (`--lang en|vi`)
+- Chạy `python -m gbscanner --web --web-port 8888 --web-open` để mở Dashboard Web UI dark-mode hiện đại trên trình duyệt (100% zero-dependency, tích hợp toàn bộ giao thức + đồ thị Canvas mượt bắt điểm chuẩn xác + chuyển ngôn ngữ `EN / VI`).
 
 ### 7. Công cụ REST API (`[5] REST API ▸`)
 - **REST API Client (`[5] → [1]` / `--rest`)**:
@@ -88,7 +106,11 @@
 - **Ghi dữ liệu CSV (`[2] Start/Stop REC`)**: Bắt đầu và kết thúc ghi chuỗi dữ liệu thực tế ra file CSV (`trend_<protocol>_YYYYMMDD_HHMMSS.csv`) tự động lưu trong thư mục **`datarecord/`**.
 - **Đọc lại Trend từ file CSV (`[7] Trend CSV Viewer` hoặc `--trend-csv FILE`)**: Tự động liệt kê các file `.csv` trong thư mục `datarecord/` (hoặc mở bất kỳ file `.csv` nào có cột số), hỗ trợ Pan (`←/→`, `PgUp/PgDn`) & Zoom (`60..1000/ALL`) toàn bộ dữ liệu lịch sử.
 
-### 10. Portable đa nền tảng & tối ưu Terminal Linux
+### 10. Giao diện Web UI hiện đại (`--web`) & Đa ngôn ngữ (`EN / VI`)
+- **Song ngữ Anh / Việt (`EN / VI`)**: Hỗ trợ tiếng Anh (mặc định) và tiếng Việt trên cả TUI (bấm `←`/`→` ở Main Menu, `[9]` Help hoặc `--lang en|vi`) lẫn Web UI (nút chuyển `EN / VI` góc phải).
+- **Web UI chạy trên trình duyệt (`--web`)**: Tích hợp sẵn Web Server 0-dependency và giao diện Dark-mode SPA hiện đại, đầy đủ 100% tính năng (Network Scan, Ping, Modbus Poller/Scan/Sim, MQTT Client/Broker/Scan, REST Client/Mock Server, WebSocket Server/Client, Live Trend Canvas 60fps có tooltip rê chuột + Record/Upload/Download CSV `datarecord/`, Network Cards & USB Ports). Hỗ trợ bind `0.0.0.0` để điều khiển từ xa qua laptop / điện thoại trong mạng LAN.
+
+### 11. Portable đa nền tảng & tối ưu Terminal Linux
 - Tối ưu đọc phím trên Linux/macOS bằng cấu hình `termios` non-canonical trực tiếp (`TCSANOW`, tắt `ICANON/ECHO/IEXTEN/ISIG/IXON`), tự phục hồi sau `SIGCONT`, hỗ trợ **Numpad** và đọc đa byte UTF-8, tách `stdin=DEVNULL` cho các tiến trình con — bấm số vào thẳng chức năng không cần nhấn Enter.
 - Chạy trực tiếp trên **Windows**, **macOS**, **Linux** với Python 3.8+ mà **không cần `pip install`**.
 - Có sẵn script đóng gói thành **1 file duy nhất** (`dist/gbscanner.py` và `dist/gbscanner.pyz`) để copy mang đi bất kỳ đâu.
@@ -174,6 +196,14 @@ python3 gbscanner.py --ws-client ws://127.0.0.1:8765/ws --ws-send '{"cmd":"ping"
 # Mở & vẽ lại đồ thị Trend từ file CSV đã ghi (TUI tương tác hoặc thêm --cli để in ra terminal)
 python3 gbscanner.py --trend-csv datarecord/trend_modbus_20261215_090000.csv
 python3 gbscanner.py --trend-csv datarecord/trend_modbus_20261215_090000.csv --cli --trend-style area
+
+# Khởi chạy bản Web UI hiện đại trên trình duyệt (local hoặc LAN 0.0.0.0)
+python3 gbscanner.py --web --web-port 8888 --web-open
+python3 gbscanner.py --web 0.0.0.0 --web-port 8888 --lang en
+
+# Chạy TUI với ngôn ngữ tiếng Anh hoặc tiếng Việt
+python3 gbscanner.py --lang en
+python3 gbscanner.py --lang vi
 ```
 
 ## Điều khiển bằng Menu số trong TUI (không cần phím chữ cái)

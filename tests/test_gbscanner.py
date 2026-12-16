@@ -111,7 +111,7 @@ from gbscanner.trend import (
     load_trend_from_csv,
     render_trend_chart,
 )
-from gbscanner.tui import ScannerTUI, _decode_posix_escape_seq, visible_len
+from gbscanner.tui import ScannerTUI, _decode_posix_escape_seq, strip_ansi, visible_len
 from gbscanner.usb import (
     _parse_lsusb_output,
     _parse_macos_system_profiler_usb,
@@ -122,6 +122,7 @@ from gbscanner.usb import (
     export_usb_markdown,
     scan_usb_ports,
 )
+from gbscanner.web_server import GBScannerWebServer
 from gbscanner.websocket import (
     WebSocketClient,
     WebSocketSimServer,
@@ -1343,21 +1344,29 @@ class TestNumericMenuAndPing(unittest.TestCase):
         tui._handle_key("0", 30)
         self.assertEqual(tui.mode, "home_menu")
 
-        # [7] -> trend_csv_picker -> [0] -> home_menu
+        # [7] -> bacnet_menu -> [0] -> home_menu
         tui._handle_key("7", 30)
+        self.assertEqual(tui.mode, "bacnet_menu")
+        tui._handle_key("0", 30)
+        self.assertEqual(tui.mode, "home_menu")
+
+        # [8] -> eip_menu -> [0] -> home_menu
+        tui._handle_key("8", 30)
+        self.assertEqual(tui.mode, "eip_menu")
+        tui._handle_key("0", 30)
+        self.assertEqual(tui.mode, "home_menu")
+
+        # [9] -> hw_menu (System & Tools) -> [1] trend_csv_picker -> [0] hw_menu -> [4] help -> [0] hw_menu -> [0] home_menu
+        tui._handle_key("9", 30)
+        self.assertEqual(tui.mode, "hw_menu")
+        tui._handle_key("1", 30)
         self.assertEqual(tui.mode, "trend_csv_picker")
         tui._handle_key("0", 30)
-        self.assertEqual(tui.mode, "home_menu")
-
-        # [8] -> hw_menu -> [0] -> home_menu
-        tui._handle_key("8", 30)
         self.assertEqual(tui.mode, "hw_menu")
-        tui._handle_key("0", 30)
-        self.assertEqual(tui.mode, "home_menu")
-
-        # [9] -> help -> [0] -> home_menu
-        tui._handle_key("9", 30)
+        tui._handle_key("4", 30)
         self.assertEqual(tui.mode, "help")
+        tui._handle_key("0", 30)
+        self.assertEqual(tui.mode, "hw_menu")
         tui._handle_key("0", 30)
         self.assertEqual(tui.mode, "home_menu")
 
@@ -2223,11 +2232,13 @@ class TestTrendAndLinuxTerminal(unittest.TestCase):
             off3 = loaded.pan_to_end()
             self.assertEqual(off3, 0)
 
-            # TUI Main Menu [7] -> trend_csv_picker -> ENTER -> opens playback Trend
+            # TUI Main Menu [9] System & Tools -> [1] trend_csv_picker -> ENTER -> opens playback Trend
             tui = ScannerTUI()
             tui.trend_record_dir = rec_dir
             try:
-                tui._handle_key("7", 30)
+                tui._handle_key("9", 30)
+                self.assertEqual(tui.mode, "hw_menu")
+                tui._handle_key("1", 30)
                 self.assertEqual(tui.mode, "trend_csv_picker")
                 self.assertEqual(len(tui.trend_csv_files), 1)
                 self.assertTrue(len(tui._build_frame(120, 30)) <= 30)
@@ -2263,6 +2274,333 @@ class TestTrendAndLinuxTerminal(unittest.TestCase):
         args = parser.parse_args(["--trend-csv", "datarecord/sample.csv", "--trend-style", "area"])
         self.assertEqual(args.trend_csv, "datarecord/sample.csv")
         self.assertEqual(args.trend_style, "area")
+
+
+class TestWebUiAndBilingual(unittest.TestCase):
+    def test_tui_bilingual_en_vi_switching(self) -> None:
+        tui = ScannerTUI()
+        self.assertEqual(tui.lang, "en")
+        en_frame = "\n".join(strip_ansi(l) for l in tui._build_frame(120, 32))
+        self.assertIn("Select a tool", en_frame)
+        self.assertIn("LANG: EN", en_frame)
+
+        # Toggle EN -> VI via RIGHT arrow on home_menu
+        tui._handle_key("RIGHT", 32)
+        self.assertEqual(tui.lang, "vi")
+        vi_frame = "\n".join(strip_ansi(l) for l in tui._build_frame(120, 32))
+        self.assertIn("Chọn chức năng", vi_frame)
+        self.assertIn("LANG: VI", vi_frame)
+
+        # Open System & Tools [9] -> Help [4] and toggle VI -> EN via [1]
+        tui._handle_key("9", 32)
+        self.assertEqual(tui.mode, "hw_menu")
+        tui._handle_key("4", 32)
+        self.assertEqual(tui.mode, "help")
+        tui._handle_key("1", 32)
+        self.assertEqual(tui.lang, "en")
+        help_en = "\n".join(strip_ansi(l) for l in tui._build_frame(120, 32))
+        self.assertIn("English (EN)", help_en)
+
+        tui_vi = ScannerTUI(lang="vi")
+        self.assertEqual(tui_vi.lang, "vi")
+
+    def test_web_server_html_api_protocols_trend_csv_and_cli_flags(self) -> None:
+        parser = build_parser()
+        a = parser.parse_args(["--web", "0.0.0.0", "--web-port", "9090", "--web-open", "--lang", "vi"])
+        self.assertEqual(a.web, "0.0.0.0")
+        self.assertEqual(a.web_port, 9090)
+        self.assertTrue(a.web_open)
+        self.assertEqual(a.lang, "vi")
+
+        a_def = parser.parse_args(["--web"])
+        self.assertEqual(a_def.web, "127.0.0.1")
+        self.assertEqual(a_def.lang, "en")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rec_dir = os.path.join(tmp, "datarecord")
+            srv = GBScannerWebServer(bind_ip="127.0.0.1", port=0, lang="en", record_dir=rec_dir)
+            srv.start()
+            try:
+                port = srv.bound_address[1]
+                base = f"http://127.0.0.1:{port}"
+
+                # 1. Serve HTML SPA
+                r_html = send_rest_request(f"{base}/", method="GET", timeout=3.0)
+                self.assertEqual(r_html.status_code, 200)
+                self.assertIn("<canvas", r_html.resp_body)
+                self.assertIn("btn-lang-en", r_html.resp_body)
+                self.assertIn("btn-lang-vi", r_html.resp_body)
+
+                # 2. State + Language API
+                st = json.loads(send_rest_request(f"{base}/api/state", method="GET", timeout=3.0).resp_body)
+                self.assertEqual(st["lang"], "en")
+                r_lang = send_rest_request(f"{base}/api/lang", method="POST", body='{"lang":"vi"}', timeout=3.0)
+                self.assertEqual(json.loads(r_lang.resp_body)["lang"], "vi")
+
+                # 3. Start Mock REST Server via Web API & query via REST Client API
+                r_rs = send_rest_request(
+                    f"{base}/api/rest/server/start",
+                    method="POST",
+                    body='{"bind_ip":"127.0.0.1","port":0,"path":"/api/demo","pattern":"json_sensor"}',
+                    timeout=3.0,
+                )
+                rs_info = json.loads(r_rs.resp_body)
+                self.assertTrue(rs_info["running"])
+                mock_port = rs_info["bound_address"][1]
+
+                send_rest_request(
+                    f"{base}/api/rest/client/start",
+                    method="POST",
+                    body=json.dumps({"method": "GET", "url": f"http://127.0.0.1:{mock_port}/api/demo", "count": 1}),
+                    timeout=3.0,
+                )
+                time.sleep(0.25)
+                rc_st = json.loads(send_rest_request(f"{base}/api/rest/client/status", method="GET", timeout=3.0).resp_body)
+                self.assertGreaterEqual(len(rc_st["records"]), 1)
+                self.assertEqual(rc_st["records"][0]["status_code"], 200)
+
+                # 4. Start Modbus Sim + Record Trend CSV + List & Reload CSV via Web API
+                r_sim = send_rest_request(
+                    f"{base}/api/modbus/sim/start",
+                    method="POST",
+                    body='{"protocol":"tcp","bind_ip":"127.0.0.1","port":0,"pattern":"sine","tick":0.1}',
+                    timeout=3.0,
+                )
+                self.assertTrue(json.loads(r_sim.resp_body)["running"])
+                send_rest_request(f"{base}/api/trend/source", method="POST", body='{"source":"modbus_sim"}', timeout=3.0)
+                r_rec = send_rest_request(f"{base}/api/trend/record/start", method="POST", body="{}", timeout=3.0)
+                rec_fname = json.loads(r_rec.resp_body)["filename"]
+                self.assertTrue(rec_fname.endswith(".csv"))
+                time.sleep(0.4)
+                send_rest_request(f"{base}/api/trend/data", method="GET", timeout=3.0)
+                r_stop = send_rest_request(f"{base}/api/trend/record/stop", method="POST", body="{}", timeout=3.0)
+                self.assertGreaterEqual(json.loads(r_stop.resp_body)["rows"], 1)
+
+                csv_list = json.loads(send_rest_request(f"{base}/api/trend/csv/list", method="GET", timeout=3.0).resp_body)
+                self.assertEqual(len(csv_list["files"]), 1)
+                r_load = send_rest_request(
+                    f"{base}/api/trend/csv/load",
+                    method="POST",
+                    body=json.dumps({"file": rec_fname}),
+                    timeout=3.0,
+                )
+                loaded_d = json.loads(r_load.resp_body)
+                self.assertTrue(loaded_d["is_playback"])
+                self.assertGreaterEqual(loaded_d["total_samples"], 1)
+
+                # 5. Hardware interfaces endpoint
+                hw = json.loads(send_rest_request(f"{base}/api/hardware/ifaces", method="GET", timeout=5.0).resp_body)
+                self.assertIn("adapters", hw)
+            finally:
+                srv.stop()
+
+
+class TestMqtt5BacnetAndEipSuite(unittest.TestCase):
+    def test_mqtt5_dual_broker_properties_and_cli_flags(self) -> None:
+        from gbscanner.mqtt import MiniMqttBroker, MqttClient, parse_mqtt_user_props, probe_mqtt_broker
+
+        parser = build_parser()
+        a = parser.parse_args([
+            "--mqtt-pub", "127.0.0.1",
+            "--mqtt-version", "5.0",
+            "--mqtt-content-type", "application/json",
+            "--mqtt-msg-expiry", "120",
+            "--mqtt-user-prop", "site=A1, unit=C",
+        ])
+        self.assertEqual(a.mqtt_version, "5.0")
+        self.assertEqual(a.mqtt_content_type, "application/json")
+        self.assertEqual(a.mqtt_msg_expiry, 120)
+        self.assertEqual(parse_mqtt_user_props(a.mqtt_user_prop), [("site", "A1"), ("unit", "C")])
+
+        brk = MiniMqttBroker("127.0.0.1", 0)
+        brk.start()
+        try:
+            # Auto probe detects MQTT 5.0 + capabilities
+            entry = probe_mqtt_broker("127.0.0.1", brk.port, version="auto", timeout=1.0)
+            self.assertIsNotNone(entry)
+            self.assertEqual(entry.protocol_version, "5.0")
+            self.assertIn("topic_alias_max", entry.capabilities)
+
+            # Dual clients: one MQTT 5.0 + one MQTT 3.1.1 talking through same MiniMqttBroker
+            rx5 = []
+            rx3 = []
+            c5 = MqttClient("127.0.0.1", brk.port, version="5.0", on_message=lambda m: rx5.append(m))
+            c3 = MqttClient("127.0.0.1", brk.port, version="3.1.1", on_message=lambda m: rx3.append(m))
+            c5.connect()
+            c3.connect()
+            try:
+                self.assertEqual(c5.version_label, "5.0")
+                self.assertEqual(c3.version_label, "3.1.1")
+                c5.subscribe("plant/#")
+                c3.subscribe("plant/#")
+                time.sleep(0.08)
+
+                c5.publish(
+                    "plant/temp",
+                    '{"t":45.2}',
+                    content_type="application/json",
+                    message_expiry=60,
+                    user_properties=[("site", "A1"), ("unit", "degC")],
+                )
+                time.sleep(0.15)
+                rx5_in = [m for m in rx5 if m.direction == "RX"]
+                rx3_in = [m for m in rx3 if m.direction == "RX"]
+                self.assertTrue(rx5_in)
+                self.assertTrue(rx3_in)
+                self.assertEqual(rx5_in[0].protocol_version, "5.0")
+                self.assertEqual(rx5_in[0].properties.get("content_type"), "application/json")
+                self.assertIn(("site", "A1"), rx5_in[0].properties.get("user_properties", []))
+                self.assertEqual(rx3_in[0].payload_text, '{"t":45.2}')
+            finally:
+                c5.disconnect()
+                c3.disconnect()
+        finally:
+            brk.stop()
+
+    def test_bacnet_ip_sim_discovery_objects_priority_write_poll_and_exports(self) -> None:
+        from gbscanner.bacnet import (
+            BacnetSimDevice,
+            bacnet_read_object_list,
+            bacnet_read_property,
+            bacnet_write_property,
+            discover_bacnet_devices,
+            export_bacnet_poll_csv,
+            export_bacnet_poll_json,
+            export_bacnet_poll_markdown,
+            export_bacnet_scan_csv,
+            export_bacnet_scan_json,
+            export_bacnet_scan_markdown,
+            poll_bacnet_points,
+        )
+
+        parser = build_parser()
+        a = parser.parse_args(["--bacnet-poll", "127.0.0.1", "--bacnet-points", "AI:0,AV:0", "--bacnet-port", "47809"])
+        self.assertEqual(a.bacnet_poll, "127.0.0.1")
+        self.assertEqual(a.bacnet_port, 47809)
+
+        sim = BacnetSimDevice(bind_host="127.0.0.1", port=0, device_id=3456, device_name="UnitTest-AHU", pattern="static")
+        sim.start()
+        try:
+            scan = discover_bacnet_devices("127.0.0.1", port=sim.bound_port, timeout_sec=0.8)
+            self.assertEqual(scan.online_count, 1)
+            self.assertEqual(scan.devices[0].device_id, 3456)
+            self.assertEqual(scan.devices[0].object_name, "UnitTest-AHU")
+            self.assertIn("UnitTest-AHU", export_bacnet_scan_json(scan))
+            self.assertIn("3456", export_bacnet_scan_csv(scan))
+            self.assertIn("UnitTest-AHU", export_bacnet_scan_markdown(scan))
+
+            objs, err = bacnet_read_object_list("127.0.0.1", 3456, port=sim.bound_port)
+            self.assertIsNone(err)
+            self.assertGreaterEqual(len(objs), 9)
+
+            # WriteProperty at Priority 8 then Relinquish with Null
+            ok, err, _ = bacnet_write_property("127.0.0.1", 2, 0, 27.5, priority=8, port=sim.bound_port)
+            self.assertTrue(ok, err)
+            ok, val, _, _ = bacnet_read_property("127.0.0.1", 2, 0, 85, port=sim.bound_port)
+            self.assertTrue(ok)
+            self.assertAlmostEqual(val, 27.5, places=2)
+
+            ok, err, _ = bacnet_write_property("127.0.0.1", 2, 0, "null", priority=8, port=sim.bound_port)
+            self.assertTrue(ok, err)
+            ok, val2, _, _ = bacnet_read_property("127.0.0.1", 2, 0, 85, port=sim.bound_port)
+            self.assertTrue(ok)
+            self.assertAlmostEqual(val2, 21.0, places=2)
+
+            poll = poll_bacnet_points("127.0.0.1", "AI:0, AV:0, BI:0", port=sim.bound_port, count=2, interval_sec=0.05)
+            self.assertEqual(poll.success_count, 2)
+            self.assertIn("AI:0", export_bacnet_poll_json(poll))
+            self.assertIn("AI:0", export_bacnet_poll_csv(poll))
+            self.assertIn("AI:0", export_bacnet_poll_markdown(poll))
+        finally:
+            sim.stop()
+
+    def test_ethernet_ip_sim_discovery_cip_tag_write_poll_and_web_api(self) -> None:
+        from gbscanner.ethernet_ip import (
+            EipClient,
+            EipSimDevice,
+            discover_eip_devices,
+            export_eip_poll_csv,
+            export_eip_poll_json,
+            export_eip_poll_markdown,
+            export_eip_scan_csv,
+            export_eip_scan_json,
+            export_eip_scan_markdown,
+            poll_eip_targets,
+        )
+
+        parser = build_parser()
+        a = parser.parse_args(["--eip-poll", "127.0.0.1", "--eip-mode", "cip", "--eip-targets", "4/100/3", "--eip-slot", "0"])
+        self.assertEqual(a.eip_mode, "cip")
+        self.assertEqual(a.eip_slot, 0)
+
+        sim = EipSimDevice(bind_host="127.0.0.1", port=0, product_name="UnitTest-Logix", pattern="static")
+        sim.start()
+        try:
+            scan = discover_eip_devices("127.0.0.1", port=sim.bound_port, timeout_sec=0.8)
+            self.assertEqual(scan.online_count, 1)
+            self.assertEqual(scan.devices[0].product_name, "UnitTest-Logix")
+            self.assertIn("UnitTest-Logix", export_eip_scan_json(scan))
+            self.assertIn("UnitTest-Logix", export_eip_scan_csv(scan))
+            self.assertIn("UnitTest-Logix", export_eip_scan_markdown(scan))
+
+            with EipClient("127.0.0.1", port=sim.bound_port, slot=0) as cli:
+                ok, raw, err = cli.get_attribute_single(1, 1, 7)
+                self.assertTrue(ok, err)
+                self.assertIn(b"UnitTest-Logix", raw)
+                ok, err = cli.set_attribute_single(4, 150, 3, b"\x01\x02\x03\x04")
+                self.assertTrue(ok, err)
+                ok, out_b, err = cli.get_attribute_single(4, 150, 3)
+                self.assertTrue(ok, err)
+                self.assertEqual(out_b, b"\x01\x02\x03\x04")
+
+                ok, err = cli.write_tag("Setpoint", 88.5, "REAL")
+                self.assertTrue(ok, err)
+                ok, val, dt, _, err = cli.read_tag("Setpoint")
+                self.assertTrue(ok, err)
+                self.assertEqual(dt, "REAL")
+                self.assertAlmostEqual(val, 88.5, places=2)
+
+            p_tag = poll_eip_targets("127.0.0.1", "Temp_C, Setpoint, Run_Cmd", mode="tag", port=sim.bound_port, count=2, interval_sec=0.05)
+            self.assertEqual(p_tag.success_count, 2)
+            p_cip = poll_eip_targets("127.0.0.1", "4/100/3, 1/1/1", mode="cip", port=sim.bound_port, count=1, interval_sec=0.05)
+            self.assertEqual(p_cip.success_count, 1)
+            self.assertIn("Temp_C", export_eip_poll_json(p_tag))
+            self.assertIn("Temp_C", export_eip_poll_csv(p_tag))
+            self.assertIn("Temp_C", export_eip_poll_markdown(p_tag))
+        finally:
+            sim.stop()
+
+        # Verify Web UI endpoints for BACnet/IP, EtherNet/IP & MQTT 5.0
+        with tempfile.TemporaryDirectory() as tmp:
+            srv = GBScannerWebServer(bind_ip="127.0.0.1", port=0, lang="en", record_dir=os.path.join(tmp, "datarecord"))
+            srv.start()
+            base = f"http://127.0.0.1:{srv.bound_address[1]}"
+            try:
+                html = send_rest_request(f"{base}/", method="GET", timeout=3.0).resp_body
+                self.assertIn("tab-bacnet", html)
+                self.assertIn("tab-eip", html)
+                self.assertIn("MQTT 5.0", html)
+
+                # Start BACnet Sim via Web API & write point
+                bs_r = json.loads(send_rest_request(f"{base}/api/bacnet/sim/start", method="POST", body=json.dumps({"bind_host": "127.0.0.1", "port": 0, "device_id": 777, "pattern": "static"}), timeout=3.0).resp_body)
+                self.assertTrue(bs_r["running"])
+                bport = bs_r["port"]
+                bw_r = json.loads(send_rest_request(f"{base}/api/bacnet/write", method="POST", body=json.dumps({"ip": "127.0.0.1", "port": bport, "point": "AV:0", "value": 29.0, "priority": 8}), timeout=3.0).resp_body)
+                self.assertTrue(bw_r["ok"])
+                objs_r = json.loads(send_rest_request(f"{base}/api/bacnet/objects", method="POST", body=json.dumps({"ip": "127.0.0.1", "port": bport, "device_id": 777}), timeout=3.0).resp_body)
+                self.assertGreaterEqual(len(objs_r["objects"]), 9)
+
+                # Start EIP Sim via Web API & write tag
+                es_r = json.loads(send_rest_request(f"{base}/api/eip/sim/start", method="POST", body=json.dumps({"bind_host": "127.0.0.1", "port": 0, "pattern": "static"}), timeout=3.0).resp_body)
+                self.assertTrue(es_r["running"])
+                eport = es_r["port"]
+                ew_r = json.loads(send_rest_request(f"{base}/api/eip/write", method="POST", body=json.dumps({"ip": "127.0.0.1", "port": eport, "tag": "Setpoint", "value": 64.5, "dtype": "REAL"}), timeout=3.0).resp_body)
+                self.assertTrue(ew_r["ok"])
+                est = json.loads(send_rest_request(f"{base}/api/eip/sim/status", method="GET", timeout=3.0).resp_body)
+                sp = next(t for t in est["tags"] if t["name"] == "Setpoint")
+                self.assertAlmostEqual(sp["value"], 64.5, places=2)
+            finally:
+                srv.stop()
 
 
 if __name__ == "__main__":

@@ -62,7 +62,9 @@ class NetworkAdapterStatus:
         return self.ipv4[0] if self.ipv4 else "-"
 
     def to_dict(self) -> Dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        data["is_up"] = self.is_up
+        return data
 
 
 @dataclass
@@ -554,6 +556,8 @@ class MqttBrokerEntry:
     rtt_ms: Optional[float] = None
     sys_broker_version: Optional[str] = None
     note: Optional[str] = None
+    protocol_version: str = "3.1.1"
+    capabilities: Dict[str, Any] = field(default_factory=dict)
 
     @property
     def target(self) -> str:
@@ -626,6 +630,8 @@ class MqttMessage:
     retain: bool = False
     client_id: Optional[str] = None
     peer: Optional[str] = None
+    protocol_version: str = "3.1.1"
+    properties: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -641,6 +647,7 @@ class MqttBrokerClientInfo:
     keepalive: int = 60
     connected_at: str = ""
     subscriptions: List[str] = field(default_factory=list)
+    protocol_version: str = "3.1.1"
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -715,6 +722,233 @@ class WsMessage:
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
+
+
+@dataclass
+class BacnetDeviceEntry:
+    """Discovered BACnet/IP controller (I-Am + optional device metadata)."""
+
+    ip: str
+    port: int = 47808
+    device_id: int = 0
+    max_apdu: int = 1476
+    segmentation: int = 3
+    vendor_id: int = 0
+    vendor_name: str = ""
+    object_name: str = ""
+    model_name: str = ""
+    firmware: str = ""
+    rtt_ms: Optional[float] = None
+
+    @property
+    def target(self) -> str:
+        return f"{self.ip}:{self.port}"
+
+    def to_dict(self) -> Dict[str, Any]:
+        d = asdict(self)
+        d["target"] = self.target
+        return d
+
+
+@dataclass
+class BacnetScanResult:
+    """Aggregated result of BACnet/IP Who-Is discovery."""
+
+    target: str
+    port: int = 47808
+    low_limit: Optional[int] = None
+    high_limit: Optional[int] = None
+    elapsed_sec: float = 0.0
+    scanned_at: Optional[str] = None
+    devices: List[BacnetDeviceEntry] = field(default_factory=list)
+
+    @property
+    def online_count(self) -> int:
+        return len(self.devices)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "target": self.target,
+            "port": self.port,
+            "low_limit": self.low_limit,
+            "high_limit": self.high_limit,
+            "online_count": self.online_count,
+            "elapsed_sec": round(self.elapsed_sec, 3),
+            "scanned_at": self.scanned_at,
+            "devices": [d.to_dict() for d in self.devices],
+        }
+
+
+@dataclass
+class BacnetObjectPoint:
+    """Single BACnet object/point discovered on a device."""
+
+    object_type: int
+    object_type_name: str
+    instance: int
+    object_name: str = ""
+    present_value: Any = None
+    units: str = ""
+    status_flags: str = ""
+
+    @property
+    def key(self) -> str:
+        return f"{self.object_type_name}:{self.instance}"
+
+    def to_dict(self) -> Dict[str, Any]:
+        d = asdict(self)
+        d["key"] = self.key
+        return d
+
+
+@dataclass
+class BacnetPollSample:
+    """Single BACnet/IP poll cycle across one or more points."""
+
+    seq: int
+    timestamp: str
+    ok: bool
+    rtt_ms: Optional[float] = None
+    values: Dict[str, Any] = field(default_factory=dict)
+    error: Optional[str] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class BacnetPollResult:
+    """Aggregated BACnet/IP polling session."""
+
+    ip: str
+    port: int = 47808
+    points_spec: str = ""
+    count: int = 0
+    interval_sec: float = 1.0
+    samples: List[BacnetPollSample] = field(default_factory=list)
+
+    @property
+    def success_count(self) -> int:
+        return sum(1 for s in self.samples if s.ok)
+
+    @property
+    def error_count(self) -> int:
+        return sum(1 for s in self.samples if not s.ok)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "ip": self.ip,
+            "port": self.port,
+            "points_spec": self.points_spec,
+            "count": self.count,
+            "interval_sec": self.interval_sec,
+            "success_count": self.success_count,
+            "error_count": self.error_count,
+            "samples": [s.to_dict() for s in self.samples],
+        }
+
+
+@dataclass
+class EipDeviceEntry:
+    """Discovered EtherNet/IP (ODVA CIP) device via ListIdentity."""
+
+    ip: str
+    port: int = 44818
+    vendor_id: int = 0
+    vendor_name: str = ""
+    device_type: int = 0
+    device_type_name: str = ""
+    product_code: int = 0
+    revision: str = ""
+    status: int = 0
+    serial_hex: str = ""
+    product_name: str = ""
+    state: int = 0
+    rtt_ms: Optional[float] = None
+
+    @property
+    def target(self) -> str:
+        return f"{self.ip}:{self.port}"
+
+    def to_dict(self) -> Dict[str, Any]:
+        d = asdict(self)
+        d["target"] = self.target
+        return d
+
+
+@dataclass
+class EipScanResult:
+    """Aggregated result of EtherNet/IP ListIdentity discovery."""
+
+    target: str
+    port: int = 44818
+    elapsed_sec: float = 0.0
+    scanned_at: Optional[str] = None
+    devices: List[EipDeviceEntry] = field(default_factory=list)
+
+    @property
+    def online_count(self) -> int:
+        return len(self.devices)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "target": self.target,
+            "port": self.port,
+            "online_count": self.online_count,
+            "elapsed_sec": round(self.elapsed_sec, 3),
+            "scanned_at": self.scanned_at,
+            "devices": [d.to_dict() for d in self.devices],
+        }
+
+
+@dataclass
+class EipPollSample:
+    """Single EtherNet/IP poll cycle across tags or CIP attributes."""
+
+    seq: int
+    timestamp: str
+    ok: bool
+    rtt_ms: Optional[float] = None
+    values: Dict[str, Any] = field(default_factory=dict)
+    raw_hex: Dict[str, str] = field(default_factory=dict)
+    error: Optional[str] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class EipPollResult:
+    """Aggregated EtherNet/IP tag/CIP polling session."""
+
+    ip: str
+    port: int = 44818
+    mode: str = "tag"  # "tag" or "cip"
+    target_spec: str = ""
+    count: int = 0
+    interval_sec: float = 1.0
+    samples: List[EipPollSample] = field(default_factory=list)
+
+    @property
+    def success_count(self) -> int:
+        return sum(1 for s in self.samples if s.ok)
+
+    @property
+    def error_count(self) -> int:
+        return sum(1 for s in self.samples if not s.ok)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "ip": self.ip,
+            "port": self.port,
+            "mode": self.mode,
+            "target_spec": self.target_spec,
+            "count": self.count,
+            "interval_sec": self.interval_sec,
+            "success_count": self.success_count,
+            "error_count": self.error_count,
+            "samples": [s.to_dict() for s in self.samples],
+        }
 
 
 @dataclass

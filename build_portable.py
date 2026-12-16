@@ -24,9 +24,13 @@ MODULE_ORDER = [
     "mqtt.py",
     "rest_api.py",
     "websocket.py",
+    "bacnet.py",
+    "ethernet_ip.py",
     "trend.py",
     "probes.py",
     "scanner.py",
+    "web_ui.py",
+    "web_server.py",
     "tui.py",
     "cli.py",
 ]

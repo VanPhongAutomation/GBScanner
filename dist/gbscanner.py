@@ -73,7 +73,9 @@ class NetworkAdapterStatus:
         return self.ipv4[0] if self.ipv4 else "-"
 
     def to_dict(self) -> Dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        data["is_up"] = self.is_up
+        return data
 
 
 @dataclass
@@ -565,6 +567,8 @@ class MqttBrokerEntry:
     rtt_ms: Optional[float] = None
     sys_broker_version: Optional[str] = None
     note: Optional[str] = None
+    protocol_version: str = "3.1.1"
+    capabilities: Dict[str, Any] = field(default_factory=dict)
 
     @property
     def target(self) -> str:
@@ -637,6 +641,8 @@ class MqttMessage:
     retain: bool = False
     client_id: Optional[str] = None
     peer: Optional[str] = None
+    protocol_version: str = "3.1.1"
+    properties: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -652,6 +658,7 @@ class MqttBrokerClientInfo:
     keepalive: int = 60
     connected_at: str = ""
     subscriptions: List[str] = field(default_factory=list)
+    protocol_version: str = "3.1.1"
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -726,6 +733,233 @@ class WsMessage:
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
+
+
+@dataclass
+class BacnetDeviceEntry:
+    """Discovered BACnet/IP controller (I-Am + optional device metadata)."""
+
+    ip: str
+    port: int = 47808
+    device_id: int = 0
+    max_apdu: int = 1476
+    segmentation: int = 3
+    vendor_id: int = 0
+    vendor_name: str = ""
+    object_name: str = ""
+    model_name: str = ""
+    firmware: str = ""
+    rtt_ms: Optional[float] = None
+
+    @property
+    def target(self) -> str:
+        return f"{self.ip}:{self.port}"
+
+    def to_dict(self) -> Dict[str, Any]:
+        d = asdict(self)
+        d["target"] = self.target
+        return d
+
+
+@dataclass
+class BacnetScanResult:
+    """Aggregated result of BACnet/IP Who-Is discovery."""
+
+    target: str
+    port: int = 47808
+    low_limit: Optional[int] = None
+    high_limit: Optional[int] = None
+    elapsed_sec: float = 0.0
+    scanned_at: Optional[str] = None
+    devices: List[BacnetDeviceEntry] = field(default_factory=list)
+
+    @property
+    def online_count(self) -> int:
+        return len(self.devices)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "target": self.target,
+            "port": self.port,
+            "low_limit": self.low_limit,
+            "high_limit": self.high_limit,
+            "online_count": self.online_count,
+            "elapsed_sec": round(self.elapsed_sec, 3),
+            "scanned_at": self.scanned_at,
+            "devices": [d.to_dict() for d in self.devices],
+        }
+
+
+@dataclass
+class BacnetObjectPoint:
+    """Single BACnet object/point discovered on a device."""
+
+    object_type: int
+    object_type_name: str
+    instance: int
+    object_name: str = ""
+    present_value: Any = None
+    units: str = ""
+    status_flags: str = ""
+
+    @property
+    def key(self) -> str:
+        return f"{self.object_type_name}:{self.instance}"
+
+    def to_dict(self) -> Dict[str, Any]:
+        d = asdict(self)
+        d["key"] = self.key
+        return d
+
+
+@dataclass
+class BacnetPollSample:
+    """Single BACnet/IP poll cycle across one or more points."""
+
+    seq: int
+    timestamp: str
+    ok: bool
+    rtt_ms: Optional[float] = None
+    values: Dict[str, Any] = field(default_factory=dict)
+    error: Optional[str] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class BacnetPollResult:
+    """Aggregated BACnet/IP polling session."""
+
+    ip: str
+    port: int = 47808
+    points_spec: str = ""
+    count: int = 0
+    interval_sec: float = 1.0
+    samples: List[BacnetPollSample] = field(default_factory=list)
+
+    @property
+    def success_count(self) -> int:
+        return sum(1 for s in self.samples if s.ok)
+
+    @property
+    def error_count(self) -> int:
+        return sum(1 for s in self.samples if not s.ok)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "ip": self.ip,
+            "port": self.port,
+            "points_spec": self.points_spec,
+            "count": self.count,
+            "interval_sec": self.interval_sec,
+            "success_count": self.success_count,
+            "error_count": self.error_count,
+            "samples": [s.to_dict() for s in self.samples],
+        }
+
+
+@dataclass
+class EipDeviceEntry:
+    """Discovered EtherNet/IP (ODVA CIP) device via ListIdentity."""
+
+    ip: str
+    port: int = 44818
+    vendor_id: int = 0
+    vendor_name: str = ""
+    device_type: int = 0
+    device_type_name: str = ""
+    product_code: int = 0
+    revision: str = ""
+    status: int = 0
+    serial_hex: str = ""
+    product_name: str = ""
+    state: int = 0
+    rtt_ms: Optional[float] = None
+
+    @property
+    def target(self) -> str:
+        return f"{self.ip}:{self.port}"
+
+    def to_dict(self) -> Dict[str, Any]:
+        d = asdict(self)
+        d["target"] = self.target
+        return d
+
+
+@dataclass
+class EipScanResult:
+    """Aggregated result of EtherNet/IP ListIdentity discovery."""
+
+    target: str
+    port: int = 44818
+    elapsed_sec: float = 0.0
+    scanned_at: Optional[str] = None
+    devices: List[EipDeviceEntry] = field(default_factory=list)
+
+    @property
+    def online_count(self) -> int:
+        return len(self.devices)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "target": self.target,
+            "port": self.port,
+            "online_count": self.online_count,
+            "elapsed_sec": round(self.elapsed_sec, 3),
+            "scanned_at": self.scanned_at,
+            "devices": [d.to_dict() for d in self.devices],
+        }
+
+
+@dataclass
+class EipPollSample:
+    """Single EtherNet/IP poll cycle across tags or CIP attributes."""
+
+    seq: int
+    timestamp: str
+    ok: bool
+    rtt_ms: Optional[float] = None
+    values: Dict[str, Any] = field(default_factory=dict)
+    raw_hex: Dict[str, str] = field(default_factory=dict)
+    error: Optional[str] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class EipPollResult:
+    """Aggregated EtherNet/IP tag/CIP polling session."""
+
+    ip: str
+    port: int = 44818
+    mode: str = "tag"  # "tag" or "cip"
+    target_spec: str = ""
+    count: int = 0
+    interval_sec: float = 1.0
+    samples: List[EipPollSample] = field(default_factory=list)
+
+    @property
+    def success_count(self) -> int:
+        return sum(1 for s in self.samples if s.ok)
+
+    @property
+    def error_count(self) -> int:
+        return sum(1 for s in self.samples if not s.ok)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "ip": self.ip,
+            "port": self.port,
+            "mode": self.mode,
+            "target_spec": self.target_spec,
+            "count": self.count,
+            "interval_sec": self.interval_sec,
+            "success_count": self.success_count,
+            "error_count": self.error_count,
+            "samples": [s.to_dict() for s in self.samples],
+        }
 
 
 @dataclass
@@ -5651,7 +5885,54 @@ MQTT_CONNACK_CODES: Dict[int, str] = {
     5: "Not Authorized",
 }
 
+MQTT5_REASON_CODES: Dict[int, str] = {
+    0x00: "Success",
+    0x04: "Disconnect with Will Message",
+    0x80: "Unspecified Error",
+    0x81: "Malformed Packet",
+    0x82: "Protocol Error",
+    0x83: "Implementation Specific Error",
+    0x84: "Unsupported Protocol Version",
+    0x85: "Client Identifier Not Valid",
+    0x86: "Bad User Name or Password",
+    0x87: "Not Authorized",
+    0x88: "Server Unavailable",
+    0x89: "Server Busy",
+    0x8A: "Banned",
+    0x8C: "Bad Authentication Method",
+    0x90: "Topic Name Invalid",
+    0x95: "Packet Too Large",
+    0x97: "Quota Exceeded",
+    0x99: "Payload Format Invalid",
+    0x9A: "Retain Not Supported",
+    0x9B: "QoS Not Supported",
+    0x9F: "Connection Rate Exceeded",
+}
+
+MQTT_VERSIONS: Tuple[str, ...] = ("auto", "5.0", "3.1.1")
 MQTT_SIM_PATTERNS: Tuple[str, ...] = ("static", "increment", "sine", "random", "json_sensor")
+
+# MQTT 5.0 Property Identifiers
+_M5_PROP_PAYLOAD_FMT = 0x01
+_M5_PROP_MSG_EXPIRY = 0x02
+_M5_PROP_CONTENT_TYPE = 0x03
+_M5_PROP_RESPONSE_TOPIC = 0x08
+_M5_PROP_CORREL_DATA = 0x09
+_M5_PROP_SUB_ID = 0x0B
+_M5_PROP_SESSION_EXPIRY = 0x11
+_M5_PROP_ASSIGNED_CID = 0x12
+_M5_PROP_SERVER_KEEPALIVE = 0x13
+_M5_PROP_REASON_STR = 0x1F
+_M5_PROP_RECV_MAX = 0x21
+_M5_PROP_TOPIC_ALIAS_MAX = 0x22
+_M5_PROP_TOPIC_ALIAS = 0x23
+_M5_PROP_MAX_QOS = 0x24
+_M5_PROP_RETAIN_AVAIL = 0x25
+_M5_PROP_USER_PROP = 0x26
+_M5_PROP_MAX_PKT_SIZE = 0x27
+_M5_PROP_WILDCARD_AVAIL = 0x28
+_M5_PROP_SUB_ID_AVAIL = 0x29
+_M5_PROP_SHARED_SUB_AVAIL = 0x2A
 
 _MQTT_MAX_PACKET_BYTES = 4 * 1024 * 1024
 
@@ -5744,6 +6025,181 @@ def mqtt_decode_str(buf: bytes, offset: int) -> Tuple[str, int]:
     return buf[offset + 2 : end].decode("utf-8", errors="replace"), end
 
 
+def _mqtt5_decode_varint(buf: bytes, offset: int) -> Tuple[int, int]:
+    mult = 1
+    val = 0
+    idx = offset
+    for _ in range(4):
+        if idx >= len(buf):
+            raise ValueError("Truncated MQTT 5.0 variable byte integer.")
+        b = buf[idx]
+        idx += 1
+        val += (b & 0x7F) * mult
+        if not (b & 0x80):
+            return val, idx
+        mult *= 128
+    raise ValueError("Malformed MQTT 5.0 variable byte integer.")
+
+
+def parse_mqtt_user_props(spec: str) -> List[Tuple[str, str]]:
+    """Parse MQTT 5.0 User Properties from 'k1=v1, k2=v2' / 'k1=v1; k2=v2' or JSON object."""
+    raw = (spec or "").strip()
+    if not raw:
+        return []
+    if raw.startswith("{"):
+        try:
+            obj = json.loads(raw)
+            if isinstance(obj, dict):
+                return [(str(k).strip(), str(v).strip()) for k, v in obj.items() if str(k).strip()]
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Invalid JSON User Properties: {exc}") from exc
+    out: List[Tuple[str, str]] = []
+    for part in raw.replace("\n", ";").replace(",", ";").split(";"):
+        item = part.strip()
+        if not item:
+            continue
+        sep = "=" if "=" in item else (":" if ":" in item else None)
+        if sep is None:
+            raise ValueError(f"Invalid User Property '{item}'. Expected 'key=value'.")
+        k, v = item.split(sep, 1)
+        if k.strip():
+            out.append((k.strip(), v.strip()))
+    return out
+
+
+def _mqtt5_encode_properties(props: Optional[Dict[str, Any]]) -> bytes:
+    """Encode MQTT 5.0 properties dict into length-prefixed property section."""
+    if not props:
+        return b"\x00"
+    buf = bytearray()
+    if props.get("payload_format_utf8"):
+        buf.extend(bytes([_M5_PROP_PAYLOAD_FMT, 1]))
+    if props.get("message_expiry") and int(props["message_expiry"]) > 0:
+        buf.extend(bytes([_M5_PROP_MSG_EXPIRY]) + struct.pack(">I", int(props["message_expiry"])))
+    if props.get("content_type"):
+        buf.extend(bytes([_M5_PROP_CONTENT_TYPE]) + mqtt_encode_str(str(props["content_type"])))
+    if props.get("response_topic"):
+        buf.extend(bytes([_M5_PROP_RESPONSE_TOPIC]) + mqtt_encode_str(str(props["response_topic"])))
+    if props.get("correlation_data"):
+        cd = props["correlation_data"]
+        cd_b = cd.encode("utf-8") if isinstance(cd, str) else bytes(cd)
+        buf.extend(bytes([_M5_PROP_CORREL_DATA]) + struct.pack(">H", len(cd_b)) + cd_b)
+    if props.get("session_expiry") and int(props["session_expiry"]) > 0:
+        buf.extend(bytes([_M5_PROP_SESSION_EXPIRY]) + struct.pack(">I", int(props["session_expiry"])))
+    if props.get("assigned_client_id"):
+        buf.extend(bytes([_M5_PROP_ASSIGNED_CID]) + mqtt_encode_str(str(props["assigned_client_id"])))
+    if props.get("reason_string"):
+        buf.extend(bytes([_M5_PROP_REASON_STR]) + mqtt_encode_str(str(props["reason_string"])))
+    if props.get("receive_max") is not None:
+        buf.extend(bytes([_M5_PROP_RECV_MAX]) + struct.pack(">H", int(props["receive_max"])))
+    if props.get("topic_alias_max") is not None:
+        buf.extend(bytes([_M5_PROP_TOPIC_ALIAS_MAX]) + struct.pack(">H", int(props["topic_alias_max"])))
+    if props.get("topic_alias") is not None:
+        buf.extend(bytes([_M5_PROP_TOPIC_ALIAS]) + struct.pack(">H", int(props["topic_alias"])))
+    if props.get("max_qos") is not None:
+        buf.extend(bytes([_M5_PROP_MAX_QOS, int(props["max_qos"]) & 0xFF]))
+    if props.get("retain_available") is not None:
+        buf.extend(bytes([_M5_PROP_RETAIN_AVAIL, 1 if props["retain_available"] else 0]))
+    if props.get("wildcard_available") is not None:
+        buf.extend(bytes([_M5_PROP_WILDCARD_AVAIL, 1 if props["wildcard_available"] else 0]))
+    if props.get("max_packet_size") is not None:
+        buf.extend(bytes([_M5_PROP_MAX_PKT_SIZE]) + struct.pack(">I", int(props["max_packet_size"])))
+    user_props = props.get("user_properties")
+    if isinstance(user_props, dict):
+        user_props = list(user_props.items())
+    if user_props:
+        for k, v in user_props:
+            buf.extend(bytes([_M5_PROP_USER_PROP]) + mqtt_encode_str(str(k)) + mqtt_encode_str(str(v)))
+    return mqtt_encode_remaining_length(len(buf)) + bytes(buf)
+
+
+def _mqtt5_decode_properties(buf: bytes, offset: int) -> Tuple[Dict[str, Any], int]:
+    """Decode MQTT 5.0 property section starting at `offset` -> (props_dict, next_offset)."""
+    prop_len, idx = _mqtt5_decode_varint(buf, offset)
+    end = idx + prop_len
+    if end > len(buf):
+        raise ValueError("Truncated MQTT 5.0 properties.")
+    props: Dict[str, Any] = {}
+    user_props: List[Tuple[str, str]] = []
+    while idx < end:
+        pid = buf[idx]
+        idx += 1
+        if pid in (_M5_PROP_PAYLOAD_FMT, _M5_PROP_MAX_QOS, _M5_PROP_RETAIN_AVAIL, _M5_PROP_WILDCARD_AVAIL, _M5_PROP_SUB_ID_AVAIL, _M5_PROP_SHARED_SUB_AVAIL, 0x17, 0x19):
+            if idx + 1 > end:
+                break
+            bval = buf[idx]
+            idx += 1
+            if pid == _M5_PROP_PAYLOAD_FMT:
+                props["payload_format_utf8"] = bool(bval)
+            elif pid == _M5_PROP_MAX_QOS:
+                props["max_qos"] = bval
+            elif pid == _M5_PROP_RETAIN_AVAIL:
+                props["retain_available"] = bool(bval)
+            elif pid == _M5_PROP_WILDCARD_AVAIL:
+                props["wildcard_available"] = bool(bval)
+        elif pid in (_M5_PROP_SERVER_KEEPALIVE, _M5_PROP_RECV_MAX, _M5_PROP_TOPIC_ALIAS_MAX, _M5_PROP_TOPIC_ALIAS):
+            if idx + 2 > end:
+                break
+            u16 = struct.unpack(">H", buf[idx : idx + 2])[0]
+            idx += 2
+            if pid == _M5_PROP_SERVER_KEEPALIVE:
+                props["server_keepalive"] = u16
+            elif pid == _M5_PROP_RECV_MAX:
+                props["receive_max"] = u16
+            elif pid == _M5_PROP_TOPIC_ALIAS_MAX:
+                props["topic_alias_max"] = u16
+            elif pid == _M5_PROP_TOPIC_ALIAS:
+                props["topic_alias"] = u16
+        elif pid in (_M5_PROP_MSG_EXPIRY, _M5_PROP_SESSION_EXPIRY, _M5_PROP_MAX_PKT_SIZE, 0x18):
+            if idx + 4 > end:
+                break
+            u32 = struct.unpack(">I", buf[idx : idx + 4])[0]
+            idx += 4
+            if pid == _M5_PROP_MSG_EXPIRY:
+                props["message_expiry"] = u32
+            elif pid == _M5_PROP_SESSION_EXPIRY:
+                props["session_expiry"] = u32
+            elif pid == _M5_PROP_MAX_PKT_SIZE:
+                props["max_packet_size"] = u32
+        elif pid == _M5_PROP_SUB_ID:
+            sub_id, idx = _mqtt5_decode_varint(buf, idx)
+            props["subscription_id"] = sub_id
+        elif pid in (_M5_PROP_CONTENT_TYPE, _M5_PROP_RESPONSE_TOPIC, _M5_PROP_ASSIGNED_CID, _M5_PROP_REASON_STR, 0x15, 0x1C):
+            sval, idx = mqtt_decode_str(buf, idx)
+            if pid == _M5_PROP_CONTENT_TYPE:
+                props["content_type"] = sval
+            elif pid == _M5_PROP_RESPONSE_TOPIC:
+                props["response_topic"] = sval
+            elif pid == _M5_PROP_ASSIGNED_CID:
+                props["assigned_client_id"] = sval
+            elif pid == _M5_PROP_REASON_STR:
+                props["reason_string"] = sval
+        elif pid in (_M5_PROP_CORREL_DATA, 0x16):
+            if idx + 2 > end:
+                break
+            blen = struct.unpack(">H", buf[idx : idx + 2])[0]
+            idx += 2
+            raw_b = buf[idx : idx + blen]
+            idx += blen
+            if pid == _M5_PROP_CORREL_DATA:
+                props["correlation_data"] = raw_b.decode("utf-8", errors="replace")
+        elif pid == _M5_PROP_USER_PROP:
+            uk, idx = mqtt_decode_str(buf, idx)
+            uv, idx = mqtt_decode_str(buf, idx)
+            user_props.append((uk, uv))
+        else:
+            break
+    if user_props:
+        props["user_properties"] = user_props
+    return props, end
+
+
+def _mqtt_reason_name(rc: int, protocol_version: int = 4) -> str:
+    if protocol_version >= 5:
+        return MQTT5_REASON_CODES.get(rc, f"Reason 0x{rc:02X}")
+    return MQTT_CONNACK_CODES.get(rc, f"Code {rc}")
+
+
 def _mqtt_recv_exact(sock: socket.socket, length: int) -> bytes:
     chunks = bytearray()
     while len(chunks) < length:
@@ -5788,12 +6244,18 @@ def mqtt_build_connect(
     will_payload: Optional[bytes] = None,
     will_qos: int = 0,
     will_retain: bool = False,
+    protocol_version: int = 4,
+    session_expiry: int = 0,
+    user_properties: Optional[List[Tuple[str, str]]] = None,
 ) -> bytes:
+    proto_lvl = 5 if protocol_version >= 5 else 4
     flags = 0x02 if clean_session else 0x00
     payload = bytearray(mqtt_encode_str(client_id))
 
     if will_topic:
         flags |= 0x04 | ((will_qos & 0x03) << 3) | (0x20 if will_retain else 0)
+        if proto_lvl >= 5:
+            payload.extend(b"\x00")  # empty Will Properties
         payload.extend(mqtt_encode_str(will_topic))
         wp = will_payload or b""
         payload.extend(struct.pack(">H", len(wp)) + wp)
@@ -5806,13 +6268,28 @@ def mqtt_build_connect(
             pw_bytes = password.encode("utf-8")
             payload.extend(struct.pack(">H", len(pw_bytes)) + pw_bytes)
 
-    var_hdr = mqtt_encode_str("MQTT") + struct.pack(">BBH", 4, flags, max(0, min(65535, keepalive)))
-    body = var_hdr + bytes(payload)
+    var_hdr = bytearray(mqtt_encode_str("MQTT") + struct.pack(">BBH", proto_lvl, flags, max(0, min(65535, keepalive))))
+    if proto_lvl >= 5:
+        cprops: Dict[str, Any] = {"topic_alias_max": 16}
+        if session_expiry > 0:
+            cprops["session_expiry"] = session_expiry
+        if user_properties:
+            cprops["user_properties"] = user_properties
+        var_hdr.extend(_mqtt5_encode_properties(cprops))
+    body = bytes(var_hdr) + bytes(payload)
     return bytes([MQTT_CONNECT << 4]) + mqtt_encode_remaining_length(len(body)) + body
 
 
-def mqtt_build_connack(return_code: int, session_present: bool = False) -> bytes:
+def mqtt_build_connack(
+    return_code: int,
+    session_present: bool = False,
+    protocol_version: int = 4,
+    properties: Optional[Dict[str, Any]] = None,
+) -> bytes:
     sp = 1 if (session_present and return_code == 0) else 0
+    if protocol_version >= 5:
+        body = bytes([sp, return_code & 0xFF]) + _mqtt5_encode_properties(properties)
+        return bytes([MQTT_CONNACK << 4]) + mqtt_encode_remaining_length(len(body)) + body
     return struct.pack(">BBBB", MQTT_CONNACK << 4, 2, sp, return_code & 0xFF)
 
 
@@ -5823,6 +6300,8 @@ def mqtt_build_publish(
     retain: bool = False,
     packet_id: Optional[int] = None,
     dup: bool = False,
+    protocol_version: int = 4,
+    properties: Optional[Dict[str, Any]] = None,
 ) -> bytes:
     qos_val = 1 if qos >= 1 else 0
     flags = (0x08 if dup else 0) | ((qos_val & 0x03) << 1) | (0x01 if retain else 0)
@@ -5832,35 +6311,50 @@ def mqtt_build_publish(
         if pid == 0:
             pid = 1
         body.extend(struct.pack(">H", pid))
+    if protocol_version >= 5:
+        body.extend(_mqtt5_encode_properties(properties))
     body.extend(payload)
     return bytes([(MQTT_PUBLISH << 4) | flags]) + mqtt_encode_remaining_length(len(body)) + bytes(body)
 
 
-def mqtt_build_puback(packet_id: int) -> bytes:
+def mqtt_build_puback(packet_id: int, protocol_version: int = 4, reason_code: int = 0) -> bytes:
+    if protocol_version >= 5 and reason_code != 0:
+        body = struct.pack(">HB", packet_id & 0xFFFF, reason_code & 0xFF) + b"\x00"
+        return bytes([MQTT_PUBACK << 4]) + mqtt_encode_remaining_length(len(body)) + body
     return struct.pack(">BBH", MQTT_PUBACK << 4, 2, packet_id & 0xFFFF)
 
 
-def mqtt_build_subscribe(packet_id: int, topics: List[Tuple[str, int]]) -> bytes:
+def mqtt_build_subscribe(packet_id: int, topics: List[Tuple[str, int]], protocol_version: int = 4) -> bytes:
     body = bytearray(struct.pack(">H", packet_id & 0xFFFF))
+    if protocol_version >= 5:
+        body.append(0)  # empty SUBSCRIBE Properties
     for t_filter, qos in topics:
         body.extend(mqtt_encode_str(t_filter))
         body.append(1 if qos >= 1 else 0)
     return bytes([(MQTT_SUBSCRIBE << 4) | 0x02]) + mqtt_encode_remaining_length(len(body)) + bytes(body)
 
 
-def mqtt_build_suback(packet_id: int, return_codes: List[int]) -> bytes:
-    body = struct.pack(">H", packet_id & 0xFFFF) + bytes(rc & 0xFF for rc in return_codes)
-    return bytes([MQTT_SUBACK << 4]) + mqtt_encode_remaining_length(len(body)) + body
-
-
-def mqtt_build_unsubscribe(packet_id: int, topics: List[str]) -> bytes:
+def mqtt_build_suback(packet_id: int, return_codes: List[int], protocol_version: int = 4) -> bytes:
     body = bytearray(struct.pack(">H", packet_id & 0xFFFF))
+    if protocol_version >= 5:
+        body.append(0)  # empty SUBACK Properties
+    body.extend(rc & 0xFF for rc in return_codes)
+    return bytes([MQTT_SUBACK << 4]) + mqtt_encode_remaining_length(len(body)) + bytes(body)
+
+
+def mqtt_build_unsubscribe(packet_id: int, topics: List[str], protocol_version: int = 4) -> bytes:
+    body = bytearray(struct.pack(">H", packet_id & 0xFFFF))
+    if protocol_version >= 5:
+        body.append(0)  # empty UNSUBSCRIBE Properties
     for t_filter in topics:
         body.extend(mqtt_encode_str(t_filter))
     return bytes([(MQTT_UNSUBSCRIBE << 4) | 0x02]) + mqtt_encode_remaining_length(len(body)) + bytes(body)
 
 
-def mqtt_build_unsuback(packet_id: int) -> bytes:
+def mqtt_build_unsuback(packet_id: int, protocol_version: int = 4, count: int = 1) -> bytes:
+    if protocol_version >= 5:
+        body = struct.pack(">H", packet_id & 0xFFFF) + b"\x00" + (b"\x00" * max(1, count))
+        return bytes([MQTT_UNSUBACK << 4]) + mqtt_encode_remaining_length(len(body)) + body
     return struct.pack(">BBH", MQTT_UNSUBACK << 4, 2, packet_id & 0xFFFF)
 
 
@@ -5872,17 +6366,23 @@ def mqtt_build_pingresp() -> bytes:
     return b"\xD0\x00"
 
 
-def mqtt_build_disconnect() -> bytes:
+def mqtt_build_disconnect(protocol_version: int = 4, reason_code: int = 0) -> bytes:
+    if protocol_version >= 5 and reason_code != 0:
+        return bytes([MQTT_DISCONNECT << 4, 2, reason_code & 0xFF, 0])
     return b"\xE0\x00"
 
 
 def mqtt_parse_connect(body: bytes) -> Dict[str, Any]:
-    """Parse MQTT 3.1 / 3.1.1 CONNECT packet body."""
+    """Parse MQTT 3.1 / 3.1.1 / 5.0 CONNECT packet body."""
     proto_name, idx = mqtt_decode_str(body, 0)
     if idx + 4 > len(body):
         raise ValueError("Truncated CONNECT variable header.")
     proto_level, flags, keepalive = struct.unpack(">BBH", body[idx : idx + 4])
     idx += 4
+
+    connect_props: Dict[str, Any] = {}
+    if proto_level >= 5:
+        connect_props, idx = _mqtt5_decode_properties(body, idx)
 
     clean_session = bool(flags & 0x02)
     will_flag = bool(flags & 0x04)
@@ -5894,7 +6394,10 @@ def mqtt_parse_connect(body: bytes) -> Dict[str, Any]:
     client_id, idx = mqtt_decode_str(body, idx)
     will_topic: Optional[str] = None
     will_payload: bytes = b""
+    will_props: Dict[str, Any] = {}
     if will_flag:
+        if proto_level >= 5:
+            will_props, idx = _mqtt5_decode_properties(body, idx)
         will_topic, idx = mqtt_decode_str(body, idx)
         if idx + 2 > len(body):
             raise ValueError("Truncated will payload length.")
@@ -5930,11 +6433,15 @@ def mqtt_parse_connect(body: bytes) -> Dict[str, Any]:
         "will_payload": will_payload,
         "will_qos": will_qos,
         "will_retain": will_retain,
+        "properties": connect_props,
+        "will_properties": will_props,
     }
 
 
-def mqtt_parse_publish(flags: int, body: bytes) -> Tuple[str, bytes, int, bool, Optional[int]]:
-    """Parse PUBLISH packet -> (topic, payload, qos, retain, packet_id)."""
+def mqtt_parse_publish_v5(
+    flags: int, body: bytes, protocol_version: int = 5
+) -> Tuple[str, bytes, int, bool, Optional[int], Dict[str, Any]]:
+    """Parse MQTT 3.1.1 / 5.0 PUBLISH packet -> (topic, payload, qos, retain, packet_id, properties)."""
     qos = (flags >> 1) & 0x03
     retain = bool(flags & 0x01)
     topic, idx = mqtt_decode_str(body, 0)
@@ -5944,15 +6451,26 @@ def mqtt_parse_publish(flags: int, body: bytes) -> Tuple[str, bytes, int, bool, 
             raise ValueError("Truncated PUBLISH packet identifier.")
         packet_id = struct.unpack(">H", body[idx : idx + 2])[0]
         idx += 2
+    props: Dict[str, Any] = {}
+    if protocol_version >= 5:
+        props, idx = _mqtt5_decode_properties(body, idx)
     payload = body[idx:]
-    return topic, payload, qos, retain, packet_id
+    return topic, payload, qos, retain, packet_id, props
 
 
-def mqtt_parse_subscribe(body: bytes) -> Tuple[int, List[Tuple[str, int]]]:
+def mqtt_parse_publish(flags: int, body: bytes, protocol_version: int = 4) -> Tuple[str, bytes, int, bool, Optional[int]]:
+    """Parse PUBLISH packet -> (topic, payload, qos, retain, packet_id)."""
+    t, pl, q, r, pid, _props = mqtt_parse_publish_v5(flags, body, protocol_version=protocol_version)
+    return t, pl, q, r, pid
+
+
+def mqtt_parse_subscribe(body: bytes, protocol_version: int = 4) -> Tuple[int, List[Tuple[str, int]]]:
     if len(body) < 2:
         raise ValueError("Truncated SUBSCRIBE packet.")
     pid = struct.unpack(">H", body[:2])[0]
     idx = 2
+    if protocol_version >= 5:
+        _, idx = _mqtt5_decode_properties(body, idx)
     subs: List[Tuple[str, int]] = []
     while idx < len(body):
         t_filter, idx = mqtt_decode_str(body, idx)
@@ -5964,11 +6482,13 @@ def mqtt_parse_subscribe(body: bytes) -> Tuple[int, List[Tuple[str, int]]]:
     return pid, subs
 
 
-def mqtt_parse_unsubscribe(body: bytes) -> Tuple[int, List[str]]:
+def mqtt_parse_unsubscribe(body: bytes, protocol_version: int = 4) -> Tuple[int, List[str]]:
     if len(body) < 2:
         raise ValueError("Truncated UNSUBSCRIBE packet.")
     pid = struct.unpack(">H", body[:2])[0]
     idx = 2
+    if protocol_version >= 5:
+        _, idx = _mqtt5_decode_properties(body, idx)
     topics: List[str] = []
     while idx < len(body):
         t_filter, idx = mqtt_decode_str(body, idx)
@@ -6038,18 +6558,19 @@ def _open_mqtt_socket(
 # Feature 1: MQTT Broker Discovery Scanner
 # ---------------------------------------------------------------------------
 
-def probe_mqtt_broker(
+def _mqtt_probe_once(
     ip: str,
-    port: int = 1883,
-    use_tls: bool = False,
-    tls_verify: bool = False,
-    username: Optional[str] = None,
-    password: Optional[str] = None,
-    timeout: float = 1.0,
-    check_sys: bool = True,
-    source_ip: Optional[str] = None,
-) -> Optional[MqttBrokerEntry]:
-    """Probe a single host:port for an online MQTT broker and detect auth policy."""
+    port: int,
+    proto_ver: int,
+    use_tls: bool,
+    tls_verify: bool,
+    username: Optional[str],
+    password: Optional[str],
+    timeout: float,
+    check_sys: bool,
+    source_ip: Optional[str],
+) -> Tuple[Optional[MqttBrokerEntry], bool]:
+    """Probe once with protocol level 4 or 5. Returns (entry_or_None, retry_v311)."""
     t0 = time.perf_counter()
     sock: Optional[socket.socket] = None
     try:
@@ -6062,64 +6583,119 @@ def probe_mqtt_broker(
             source_ip=source_ip,
         )
         cid = f"gbscan-{random.randint(10000, 99999)}"
-        sock.sendall(mqtt_build_connect(cid, keepalive=15, clean_session=True, username=username, password=password))
+        sock.sendall(
+            mqtt_build_connect(
+                cid,
+                keepalive=15,
+                clean_session=True,
+                username=username,
+                password=password,
+                protocol_version=proto_ver,
+            )
+        )
         pkt_type, _flags, body = mqtt_read_packet(sock)
         rtt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         if pkt_type != MQTT_CONNACK or len(body) < 2:
-            return None
+            return None, (proto_ver >= 5)
 
         rc = body[1]
-        rc_name = MQTT_CONNACK_CODES.get(rc, f"Code {rc}")
+        if proto_ver >= 5 and rc in (1, 0x84):
+            return None, True
+
+        caps: Dict[str, Any] = {}
+        if proto_ver >= 5 and len(body) > 2:
+            try:
+                caps, _ = _mqtt5_decode_properties(body, 2)
+            except ValueError:
+                pass
+
+        rc_name = _mqtt_reason_name(rc, proto_ver)
+        ver_str = "5.0" if proto_ver >= 5 else "3.1.1"
         sys_ver: Optional[str] = None
 
         if rc == 0:
             auth_status = "auth_ok" if (username and username.strip()) else "anonymous"
-            note = "Anonymous access allowed" if auth_status == "anonymous" else "Authenticated OK"
+            note = f"MQTT {ver_str} · " + ("Anonymous access allowed" if auth_status == "anonymous" else "Authenticated OK")
             if check_sys:
                 try:
-                    sock.sendall(mqtt_build_subscribe(1, [("$SYS/broker/version", 0)]))
+                    sock.sendall(mqtt_build_subscribe(1, [("$SYS/broker/version", 0)], protocol_version=proto_ver))
                     sock.settimeout(min(0.25, timeout))
                     end_t = time.monotonic() + min(0.25, timeout)
                     while time.monotonic() < end_t:
                         p2, f2, b2 = mqtt_read_packet(sock)
                         if p2 == MQTT_PUBLISH:
-                            t_name, pl, _q, _r, _pid = mqtt_parse_publish(f2, b2)
+                            t_name, pl, _q, _r, _pid = mqtt_parse_publish(f2, b2, protocol_version=proto_ver)
                             if t_name == "$SYS/broker/version":
                                 sys_ver = _mqtt_decode_payload_text(pl).strip()
                                 break
                 except (OSError, ValueError):
                     pass
             try:
-                sock.sendall(mqtt_build_disconnect())
+                sock.sendall(mqtt_build_disconnect(protocol_version=proto_ver))
             except OSError:
                 pass
-        elif rc in (4, 5):
+        elif (proto_ver < 5 and rc in (4, 5)) or (proto_ver >= 5 and rc in (0x86, 0x87)):
             auth_status = "auth_required"
-            note = f"Auth required ({rc_name})"
+            note = f"MQTT {ver_str} · Auth required ({rc_name})"
         else:
             auth_status = "rejected"
-            note = f"Broker replied: {rc_name}"
+            note = f"MQTT {ver_str} · Broker replied: {rc_name}"
 
-        return MqttBrokerEntry(
-            ip=ip,
-            port=port,
-            use_tls=use_tls,
-            online=True,
-            auth_status=auth_status,
-            connack_code=rc,
-            connack_name=rc_name,
-            rtt_ms=rtt_ms,
-            sys_broker_version=sys_ver,
-            note=note,
+        return (
+            MqttBrokerEntry(
+                ip=ip,
+                port=port,
+                use_tls=use_tls,
+                online=True,
+                auth_status=auth_status,
+                connack_code=rc,
+                connack_name=rc_name,
+                rtt_ms=rtt_ms,
+                sys_broker_version=sys_ver,
+                note=note,
+                protocol_version=ver_str,
+                capabilities=caps,
+            ),
+            False,
         )
     except (OSError, ValueError):
-        return None
+        return None, (proto_ver >= 5)
     finally:
         if sock is not None:
             try:
                 sock.close()
             except OSError:
                 pass
+
+
+def probe_mqtt_broker(
+    ip: str,
+    port: int = 1883,
+    use_tls: bool = False,
+    tls_verify: bool = False,
+    username: Optional[str] = None,
+    password: Optional[str] = None,
+    timeout: float = 1.0,
+    check_sys: bool = True,
+    source_ip: Optional[str] = None,
+    version: str = "auto",
+) -> Optional[MqttBrokerEntry]:
+    """Probe a single host:port for an online MQTT broker (3.1.1 / 5.0) and detect auth policy."""
+    v_norm = (version or "auto").strip().lower()
+    if v_norm == "3.1.1":
+        entry, _ = _mqtt_probe_once(ip, port, 4, use_tls, tls_verify, username, password, timeout, check_sys, source_ip)
+        return entry
+    if v_norm == "5.0":
+        entry, _ = _mqtt_probe_once(ip, port, 5, use_tls, tls_verify, username, password, timeout, check_sys, source_ip)
+        return entry
+    # "auto": try MQTT 5.0 first, fallback to 3.1.1 if unsupported
+    entry, retry_v311 = _mqtt_probe_once(ip, port, 5, use_tls, tls_verify, username, password, timeout, check_sys, source_ip)
+    if entry is not None:
+        return entry
+    if retry_v311:
+        entry3, _ = _mqtt_probe_once(ip, port, 4, use_tls, tls_verify, username, password, timeout, check_sys, source_ip)
+        return entry3
+    return None
 
 
 def scan_mqtt_brokers(
@@ -6136,6 +6712,7 @@ def scan_mqtt_brokers(
     on_found: Optional[Callable[[MqttBrokerEntry], None]] = None,
     on_progress: Optional[Callable[[MqttScanProgress], None]] = None,
     cancel_event: Optional[threading.Event] = None,
+    version: str = "auto",
 ) -> MqttBrokerScanResult:
     """Scan an IP, CIDR, or IP range for online MQTT brokers."""
     raw_target = (target_spec or "").strip()
@@ -6195,6 +6772,7 @@ def scan_mqtt_brokers(
             password=password,
             timeout=timeout,
             check_sys=check_sys,
+            version=version,
         )
         with lock:
             probed[0] += 1
@@ -6312,6 +6890,11 @@ class MqttClient:
         timeout: float = 3.0,
         on_message: Optional[Callable[[MqttMessage], None]] = None,
         max_messages: int = 500,
+        version: str = "auto",
+        session_expiry: int = 0,
+        content_type: str = "",
+        message_expiry: int = 0,
+        user_properties: Optional[List[Tuple[str, str]]] = None,
     ) -> None:
         h, p = _mqtt_parse_host_port(host, default_port=port)
         if not (1 <= p <= 65535):
@@ -6320,6 +6903,10 @@ class MqttClient:
             raise ValueError("KeepAlive must be between 5 and 65535 seconds.")
         if timeout <= 0:
             raise ValueError("Timeout must be > 0.")
+
+        v_norm = (version or "auto").strip().lower()
+        if v_norm not in MQTT_VERSIONS:
+            v_norm = "auto"
 
         self.host = h
         self.port = p
@@ -6332,6 +6919,14 @@ class MqttClient:
         self.tls_verify = tls_verify
         self.timeout = timeout
         self.on_message = on_message
+        self.requested_version = v_norm
+        self.protocol_version: int = 5 if v_norm in ("5.0", "auto") else 4
+        self.session_expiry = max(0, int(session_expiry))
+        self.default_content_type = (content_type or "").strip()
+        self.default_message_expiry = max(0, int(message_expiry))
+        self.default_user_properties: List[Tuple[str, str]] = list(user_properties or [])
+        self.server_capabilities: Dict[str, Any] = {}
+        self._topic_aliases: Dict[int, str] = {}
 
         self._sock: Optional[socket.socket] = None
         self._send_lock = threading.Lock()
@@ -6366,6 +6961,10 @@ class MqttClient:
         self._pkt_id = (self._pkt_id % 65535) + 1
         return self._pkt_id
 
+    @property
+    def version_label(self) -> str:
+        return "5.0" if self.protocol_version >= 5 else "3.1.1"
+
     def _record_message(
         self,
         direction: str,
@@ -6373,6 +6972,7 @@ class MqttClient:
         payload: bytes,
         qos: int = 0,
         retain: bool = False,
+        properties: Optional[Dict[str, Any]] = None,
     ) -> MqttMessage:
         with self._msg_lock:
             self._seq += 1
@@ -6392,6 +6992,8 @@ class MqttClient:
                 retain=retain,
                 client_id=self.client_id,
                 peer=f"{self.host}:{self.port}",
+                protocol_version=self.version_label,
+                properties=dict(properties) if properties else {},
             )
             self._messages.append(msg)
         if self.on_message:
@@ -6410,11 +7012,7 @@ class MqttClient:
         with self._msg_lock:
             self._messages.clear()
 
-    def connect(self) -> None:
-        if self._connected:
-            return
-        self._stop_ev.clear()
-        self.last_error = None
+    def _try_connect_version(self, proto_ver: int) -> Tuple[socket.socket, Dict[str, Any]]:
         sock = _open_mqtt_socket(
             self.host,
             self.port,
@@ -6430,16 +7028,29 @@ class MqttClient:
                     clean_session=self.clean_session,
                     username=self.username,
                     password=self.password,
+                    protocol_version=proto_ver,
+                    session_expiry=self.session_expiry,
+                    user_properties=self.default_user_properties or None,
                 )
             )
             pkt_type, _flags, body = mqtt_read_packet(sock)
             if pkt_type != MQTT_CONNACK or len(body) < 2:
                 raise ConnectionError("Broker did not return a valid MQTT CONNACK.")
             rc = body[1]
+            caps: Dict[str, Any] = {}
+            if proto_ver >= 5 and len(body) > 2:
+                try:
+                    caps, _ = _mqtt5_decode_properties(body, 2)
+                except ValueError:
+                    pass
             if rc != 0:
-                rc_name = MQTT_CONNACK_CODES.get(rc, f"Code {rc}")
-                raise ConnectionError(f"MQTT CONNACK rejected ({rc}): {rc_name}")
+                rc_name = _mqtt_reason_name(rc, proto_ver)
+                reason_str = f" ({caps['reason_string']})" if caps.get("reason_string") else ""
+                err = ConnectionError(f"MQTT {'5.0' if proto_ver >= 5 else '3.1.1'} CONNACK rejected ({rc}): {rc_name}{reason_str}")
+                err.args = (err.args[0], rc)
+                raise err
             sock.settimeout(0.5)
+            return sock, caps
         except Exception:
             try:
                 sock.close()
@@ -6447,6 +7058,39 @@ class MqttClient:
                 pass
             raise
 
+    def connect(self) -> None:
+        if self._connected:
+            return
+        self._stop_ev.clear()
+        self.last_error = None
+        self._topic_aliases.clear()
+
+        versions_to_try = [5, 4] if self.requested_version == "auto" else ([5] if self.requested_version == "5.0" else [4])
+        last_exc: Optional[Exception] = None
+        sock: Optional[socket.socket] = None
+        caps: Dict[str, Any] = {}
+        chosen_ver = versions_to_try[0]
+
+        for idx, pv in enumerate(versions_to_try):
+            try:
+                sock, caps = self._try_connect_version(pv)
+                chosen_ver = pv
+                break
+            except Exception as exc:
+                last_exc = exc
+                # Only fallback on auto when protocol version unsupported or peer closed before CONNACK
+                rc_code = exc.args[1] if len(exc.args) > 1 and isinstance(exc.args[1], int) else None
+                if idx + 1 < len(versions_to_try) and (rc_code in (None, 1, 0x84)):
+                    continue
+                raise ConnectionError(str(exc.args[0])) from exc
+
+        if sock is None:
+            raise ConnectionError(str(last_exc.args[0]) if last_exc else "MQTT connect failed.")
+
+        self.protocol_version = chosen_ver
+        self.server_capabilities = caps
+        if caps.get("assigned_client_id"):
+            self.client_id = str(caps["assigned_client_id"])
         self._sock = sock
         self._connected = True
         self._reader_thread = threading.Thread(target=self._reader_loop, daemon=True)
@@ -6466,7 +7110,7 @@ class MqttClient:
             raise ValueError("Subscribe topic list cannot be empty.")
         qos_val = 1 if qos >= 1 else 0
         pid = self._next_packet_id()
-        pkt = mqtt_build_subscribe(pid, [(t, qos_val) for t in clean])
+        pkt = mqtt_build_subscribe(pid, [(t, qos_val) for t in clean], protocol_version=self.protocol_version)
         self._send_raw(pkt)
         for t in clean:
             if t not in self.subscriptions:
@@ -6477,7 +7121,7 @@ class MqttClient:
         if not clean:
             return
         pid = self._next_packet_id()
-        self._send_raw(mqtt_build_unsubscribe(pid, clean))
+        self._send_raw(mqtt_build_unsubscribe(pid, clean, protocol_version=self.protocol_version))
         self.subscriptions = [s for s in self.subscriptions if s not in clean]
 
     def publish(
@@ -6486,6 +7130,10 @@ class MqttClient:
         payload: Union[str, bytes],
         qos: int = 0,
         retain: bool = False,
+        content_type: Optional[str] = None,
+        message_expiry: Optional[int] = None,
+        response_topic: Optional[str] = None,
+        user_properties: Optional[List[Tuple[str, str]]] = None,
     ) -> MqttMessage:
         t_clean = (topic or "").strip()
         if not t_clean or "+" in t_clean or "#" in t_clean:
@@ -6493,9 +7141,32 @@ class MqttClient:
         raw_payload = payload.encode("utf-8") if isinstance(payload, str) else bytes(payload)
         qos_val = 1 if qos >= 1 else 0
         pid = self._next_packet_id() if qos_val > 0 else None
-        pkt = mqtt_build_publish(t_clean, raw_payload, qos=qos_val, retain=retain, packet_id=pid)
+        props: Dict[str, Any] = {}
+        if self.protocol_version >= 5:
+            ct = self.default_content_type if content_type is None else content_type
+            me = self.default_message_expiry if message_expiry is None else message_expiry
+            up = self.default_user_properties if user_properties is None else user_properties
+            if isinstance(payload, str):
+                props["payload_format_utf8"] = True
+            if ct:
+                props["content_type"] = ct
+            if me and me > 0:
+                props["message_expiry"] = int(me)
+            if response_topic:
+                props["response_topic"] = response_topic
+            if up:
+                props["user_properties"] = list(up)
+        pkt = mqtt_build_publish(
+            t_clean,
+            raw_payload,
+            qos=qos_val,
+            retain=retain,
+            packet_id=pid,
+            protocol_version=self.protocol_version,
+            properties=props or None,
+        )
         self._send_raw(pkt)
-        return self._record_message("TX", t_clean, raw_payload, qos=qos_val, retain=retain)
+        return self._record_message("TX", t_clean, raw_payload, qos=qos_val, retain=retain, properties=props)
 
     def _reader_loop(self) -> None:
         try:
@@ -6511,15 +7182,28 @@ class MqttClient:
 
                 if pkt_type == MQTT_PUBLISH:
                     try:
-                        topic, payload, qos, retain, pid = mqtt_parse_publish(flags, body)
+                        topic, payload, qos, retain, pid, props = mqtt_parse_publish_v5(
+                            flags, body, protocol_version=self.protocol_version
+                        )
                     except ValueError:
                         continue
+                    # Resolve MQTT 5.0 Topic Alias mapping
+                    alias = props.get("topic_alias")
+                    if alias:
+                        if topic:
+                            self._topic_aliases[int(alias)] = topic
+                        else:
+                            topic = self._topic_aliases.get(int(alias), f"<alias:{alias}>")
                     if qos == 1 and pid is not None:
                         try:
-                            self._send_raw(mqtt_build_puback(pid))
+                            self._send_raw(mqtt_build_puback(pid, protocol_version=self.protocol_version))
                         except OSError:
                             break
-                    self._record_message("RX", topic, payload, qos=qos, retain=retain)
+                    self._record_message("RX", topic, payload, qos=qos, retain=retain, properties=props)
+                elif pkt_type == MQTT_DISCONNECT:
+                    if self.protocol_version >= 5 and body:
+                        self.last_error = f"Server DISCONNECT: {_mqtt_reason_name(body[0], 5)}"
+                    break
                 elif pkt_type in (MQTT_PINGRESP, MQTT_SUBACK, MQTT_UNSUBACK, MQTT_PUBACK):
                     continue
         finally:
@@ -6542,7 +7226,7 @@ class MqttClient:
         if self._connected and self._sock is not None:
             try:
                 with self._send_lock:
-                    self._sock.sendall(mqtt_build_disconnect())
+                    self._sock.sendall(mqtt_build_disconnect(protocol_version=self.protocol_version))
             except OSError:
                 pass
         self._connected = False
@@ -6729,6 +7413,7 @@ class _BrokerClientSession:
         will_payload: bytes,
         will_qos: int,
         will_retain: bool,
+        protocol_version: int = 4,
     ) -> None:
         self.sock = sock
         self.peer = peer
@@ -6739,8 +7424,10 @@ class _BrokerClientSession:
         self.will_payload = will_payload
         self.will_qos = will_qos
         self.will_retain = will_retain
+        self.protocol_version = 5 if protocol_version >= 5 else 4
         self.connected_at = _mqtt_utc_now_iso()
         self.subscriptions: Dict[str, int] = {}
+        self.topic_aliases: Dict[int, str] = {}
         self.send_lock = threading.Lock()
         self.clean_disconnect = False
         self._out_pid = 0
@@ -6787,8 +7474,8 @@ class MiniMqttBroker:
 
         self._lock = threading.RLock()
         self._clients: Dict[str, _BrokerClientSession] = {}
-        self._retained: Dict[str, Tuple[bytes, int]] = {
-            "$SYS/broker/version": (f"{__app_name__} MiniBroker v{__version__}".encode("utf-8"), 0)
+        self._retained: Dict[str, Tuple[bytes, int, Dict[str, Any]]] = {
+            "$SYS/broker/version": (f"{__app_name__} MiniBroker v{__version__} (MQTT 3.1.1 / 5.0)".encode("utf-8"), 0, {})
         }
         self._messages: Deque[MqttMessage] = deque(maxlen=max_messages)
         self._msg_seq = 0
@@ -6822,6 +7509,7 @@ class MiniMqttBroker:
                     keepalive=s.keepalive,
                     connected_at=s.connected_at,
                     subscriptions=sorted(s.subscriptions.keys()),
+                    protocol_version="5.0" if s.protocol_version >= 5 else "3.1.1",
                 )
                 for s in self._clients.values()
             ]
@@ -6881,11 +7569,19 @@ class MiniMqttBroker:
         retain: bool = False,
         sender_id: str = "broker",
         peer: str = "local",
+        protocol_version: int = 4,
+        properties: Optional[Dict[str, Any]] = None,
     ) -> MqttMessage:
+        fwd_props: Dict[str, Any] = {}
+        if properties:
+            for k in ("payload_format_utf8", "message_expiry", "content_type", "response_topic", "correlation_data", "user_properties"):
+                if k in properties:
+                    fwd_props[k] = properties[k]
+
         with self._lock:
             if retain:
                 if payload:
-                    self._retained[topic] = (payload, qos)
+                    self._retained[topic] = (payload, qos, dict(fwd_props))
                 else:
                     self._retained.pop(topic, None)
             self._msg_seq += 1
@@ -6901,6 +7597,8 @@ class MiniMqttBroker:
                 retain=retain,
                 client_id=sender_id,
                 peer=peer,
+                protocol_version="5.0" if protocol_version >= 5 else "3.1.1",
+                properties=dict(fwd_props),
             )
             self._messages.append(msg)
             targets: List[Tuple[_BrokerClientSession, int]] = []
@@ -6915,7 +7613,15 @@ class MiniMqttBroker:
         for sess, deliv_qos in targets:
             try:
                 pid = sess.next_pid() if deliv_qos > 0 else None
-                pkt = mqtt_build_publish(topic, payload, qos=deliv_qos, retain=False, packet_id=pid)
+                pkt = mqtt_build_publish(
+                    topic,
+                    payload,
+                    qos=deliv_qos,
+                    retain=False,
+                    packet_id=pid,
+                    protocol_version=sess.protocol_version,
+                    properties=fwd_props if sess.protocol_version >= 5 else None,
+                )
                 sess.send(pkt)
             except OSError:
                 pass
@@ -6949,18 +7655,20 @@ class MiniMqttBroker:
                 return
             info = mqtt_parse_connect(body)
             proto_name = info["protocol_name"]
-            if proto_name not in ("MQTT", "MQIsdp"):
-                conn.sendall(mqtt_build_connack(1))
+            proto_lvl = int(info.get("protocol_level", 4))
+            is_v5 = proto_lvl >= 5
+            if proto_name not in ("MQTT", "MQIsdp") or proto_lvl not in (3, 4, 5):
+                conn.sendall(mqtt_build_connack(0x84 if is_v5 else 1, protocol_version=5 if is_v5 else 4))
                 return
 
             user = info["username"]
             pw = info["password"] or ""
             if not self.allow_anonymous:
                 if not user:
-                    conn.sendall(mqtt_build_connack(5))  # Not Authorized
+                    conn.sendall(mqtt_build_connack(0x87 if is_v5 else 5, protocol_version=5 if is_v5 else 4))
                     return
                 if self.username and (user != self.username or pw != self.password):
-                    conn.sendall(mqtt_build_connack(4))  # Bad Username or Password
+                    conn.sendall(mqtt_build_connack(0x86 if is_v5 else 4, protocol_version=5 if is_v5 else 4))
                     return
 
             cid = info["client_id"] or f"anon-{random.randint(10000, 99999)}"
@@ -6974,6 +7682,7 @@ class MiniMqttBroker:
                 will_payload=info["will_payload"],
                 will_qos=info["will_qos"],
                 will_retain=info["will_retain"],
+                protocol_version=5 if is_v5 else 4,
             )
 
             old_sess: Optional[_BrokerClientSession] = None
@@ -6987,7 +7696,18 @@ class MiniMqttBroker:
                 except OSError:
                     pass
 
-            sess.send(mqtt_build_connack(0, session_present=False))
+            connack_props = (
+                {
+                    "max_qos": 1,
+                    "retain_available": True,
+                    "wildcard_available": True,
+                    "topic_alias_max": 16,
+                    "assigned_client_id": cid if not info["client_id"] else "",
+                }
+                if is_v5
+                else None
+            )
+            sess.send(mqtt_build_connack(0, session_present=False, protocol_version=sess.protocol_version, properties=connack_props))
             if self.on_client_change:
                 try:
                     self.on_client_change("connect", cid)
@@ -7009,32 +7729,60 @@ class MiniMqttBroker:
                     sess.clean_disconnect = True
                     break
                 elif pt == MQTT_PUBLISH:
-                    topic, payload, qos, retain, pid = mqtt_parse_publish(fl, bd)
+                    topic, payload, qos, retain, pid, pub_props = mqtt_parse_publish_v5(
+                        fl, bd, protocol_version=sess.protocol_version
+                    )
+                    alias = pub_props.get("topic_alias")
+                    if alias:
+                        if topic:
+                            sess.topic_aliases[int(alias)] = topic
+                        else:
+                            topic = sess.topic_aliases.get(int(alias), "")
                     if qos == 1 and pid is not None:
-                        sess.send(mqtt_build_puback(pid))
-                    self._record_and_route(topic, payload, qos=qos, retain=retain, sender_id=cid, peer=peer)
+                        sess.send(mqtt_build_puback(pid, protocol_version=sess.protocol_version))
+                    if topic:
+                        self._record_and_route(
+                            topic,
+                            payload,
+                            qos=qos,
+                            retain=retain,
+                            sender_id=cid,
+                            peer=peer,
+                            protocol_version=sess.protocol_version,
+                            properties=pub_props,
+                        )
                 elif pt == MQTT_SUBSCRIBE:
-                    pid, sub_list = mqtt_parse_subscribe(bd)
+                    pid, sub_list = mqtt_parse_subscribe(bd, protocol_version=sess.protocol_version)
                     rcs: List[int] = []
-                    retained_to_send: List[Tuple[str, bytes, int]] = []
+                    retained_to_send: List[Tuple[str, bytes, int, Dict[str, Any]]] = []
                     with self._lock:
                         for t_filter, req_qos in sub_list:
                             granted = 1 if req_qos >= 1 else 0
                             sess.subscriptions[t_filter] = granted
                             rcs.append(granted)
-                            for r_topic, (r_payload, r_qos) in self._retained.items():
+                            for r_topic, (r_payload, r_qos, r_props) in self._retained.items():
                                 if mqtt_topic_matches(t_filter, r_topic):
-                                    retained_to_send.append((r_topic, r_payload, min(granted, r_qos)))
-                    sess.send(mqtt_build_suback(pid, rcs))
-                    for r_topic, r_payload, r_qos in retained_to_send:
+                                    retained_to_send.append((r_topic, r_payload, min(granted, r_qos), r_props))
+                    sess.send(mqtt_build_suback(pid, rcs, protocol_version=sess.protocol_version))
+                    for r_topic, r_payload, r_qos, r_props in retained_to_send:
                         r_pid = sess.next_pid() if r_qos > 0 else None
-                        sess.send(mqtt_build_publish(r_topic, r_payload, qos=r_qos, retain=True, packet_id=r_pid))
+                        sess.send(
+                            mqtt_build_publish(
+                                r_topic,
+                                r_payload,
+                                qos=r_qos,
+                                retain=True,
+                                packet_id=r_pid,
+                                protocol_version=sess.protocol_version,
+                                properties=r_props if sess.protocol_version >= 5 else None,
+                            )
+                        )
                 elif pt == MQTT_UNSUBSCRIBE:
-                    pid, unsubs = mqtt_parse_unsubscribe(bd)
+                    pid, unsubs = mqtt_parse_unsubscribe(bd, protocol_version=sess.protocol_version)
                     with self._lock:
                         for tf in unsubs:
                             sess.subscriptions.pop(tf, None)
-                    sess.send(mqtt_build_unsuback(pid))
+                    sess.send(mqtt_build_unsuback(pid, protocol_version=sess.protocol_version, count=len(unsubs)))
                 elif pt == MQTT_PUBACK:
                     continue
         except (OSError, ValueError):
@@ -8562,6 +9310,2811 @@ def export_ws_messages_markdown(messages: List[WsMessage], filepath: str, title:
     lines.append("")
     with open(filepath, "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
+
+# === bacnet.py ===
+"""Pure-Python BACnet/IP (ASHRAE 135 Annex J) discovery, Read/WriteProperty, poller & simulator."""
+
+
+import csv
+import io
+import json
+import math
+import random
+import socket
+import struct
+import threading
+import time
+from datetime import datetime
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+
+
+BACNET_DEFAULT_PORT = 47808
+BACNET_BVLC_TYPE = 0x81
+BACNET_BVLC_ORIGINAL_UNICAST = 0x0A
+BACNET_BVLC_ORIGINAL_BROADCAST = 0x0B
+
+BACNET_SIM_PATTERNS = ("static", "sine", "increment", "random")
+
+# Standard ASHRAE 135 object types (short alias -> numeric ID)
+BACNET_OBJECT_TYPES: Dict[str, int] = {
+    "AI": 0,   # analog-input
+    "AO": 1,   # analog-output
+    "AV": 2,   # analog-value
+    "BI": 3,   # binary-input
+    "BO": 4,   # binary-output
+    "BV": 5,   # binary-value
+    "CAL": 6,  # calendar
+    "CMD": 7,  # command
+    "DEV": 8,  # device
+    "EE": 9,   # event-enrollment
+    "FILE": 10,
+    "GRP": 11,
+    "LOOP": 12,
+    "MSI": 13,  # multi-state-input
+    "MSO": 14,  # multi-state-output
+    "NC": 15,   # notification-class
+    "PRG": 16,  # program
+    "SCH": 17,  # schedule
+    "AVG": 18,  # averaging
+    "MSV": 19,  # multi-state-value
+    "TL": 20,   # trend-log
+}
+
+BACNET_OBJECT_TYPE_NAMES: Dict[int, str] = {v: k for k, v in BACNET_OBJECT_TYPES.items()}
+
+BACNET_OBJECT_LONG_ALIASES: Dict[str, int] = {
+    "ANALOG-INPUT": 0,
+    "ANALOG_INPUT": 0,
+    "ANALOG-OUTPUT": 1,
+    "ANALOG_OUTPUT": 1,
+    "ANALOG-VALUE": 2,
+    "ANALOG_VALUE": 2,
+    "BINARY-INPUT": 3,
+    "BINARY_INPUT": 3,
+    "BINARY-OUTPUT": 4,
+    "BINARY_OUTPUT": 4,
+    "BINARY-VALUE": 5,
+    "BINARY_VALUE": 5,
+    "DEVICE": 8,
+    "MULTI-STATE-INPUT": 13,
+    "MULTI-STATE-OUTPUT": 14,
+    "MULTI-STATE-VALUE": 19,
+}
+
+# Common BACnet Property Identifiers
+BACNET_PROPERTIES: Dict[str, int] = {
+    "firmware-revision": 44,
+    "max-apdu-length-accepted": 62,
+    "model-name": 70,
+    "object-identifier": 75,
+    "object-list": 76,
+    "object-name": 77,
+    "object-type": 79,
+    "present-value": 85,
+    "priority-array": 87,
+    "protocol-revision": 139,
+    "protocol-version": 98,
+    "relinquish-default": 104,
+    "status-flags": 111,
+    "units": 117,
+    "vendor-identifier": 120,
+    "vendor-name": 121,
+}
+
+BACNET_UNITS: Dict[int, str] = {
+    0: "sq-m",
+    19: "kW",
+    27: "Hz",
+    53: "Pa",
+    62: "degC",
+    64: "degF",
+    84: "m3/h",
+    95: "no-units",
+    98: "%",
+    104: "RPM",
+    134: "bar",
+    135: "mbar",
+}
+
+BACNET_VENDORS: Dict[int, str] = {
+    0: "ASHRAE",
+    1: "NIST",
+    2: "The Trane Company",
+    5: "Johnson Controls",
+    7: "Siemens Building Technologies",
+    8: "Delta Controls",
+    10: "Schneider Electric",
+    17: "Honeywell",
+    18: "Alerton",
+    24: "Automated Logic",
+    36: "Distech Controls",
+    49: "Carrier",
+    95: "WAGO",
+    148: "Beckhoff",
+    260: "Contemporary Controls",
+    555: "GBScanner Virtual BMS",
+}
+
+BACNET_ERROR_CLASSES: Dict[int, str] = {
+    0: "device",
+    1: "object",
+    2: "property",
+    3: "resources",
+    4: "security",
+    5: "services",
+    6: "vt",
+    7: "communication",
+}
+
+BACNET_ERROR_CODES: Dict[int, str] = {
+    0: "other",
+    25: "operational-problem",
+    27: "property-is-not-a-list",
+    31: "unknown-object",
+    32: "unknown-property",
+    37: "value-out-of-range",
+    40: "write-access-denied",
+    42: "invalid-array-index",
+    44: "invalid-data-type",
+}
+
+
+def _bac_now_iso() -> str:
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _bac_now_hms() -> str:
+    return datetime.now().strftime("%H:%M:%S.%f")[:-3]
+
+
+# =============================================================================
+# ASN.1 / BACnet Tag Encoding & Decoding Helpers
+# =============================================================================
+
+
+def bacnet_encode_object_id(object_type: int, instance: int) -> bytes:
+    """Encode 10-bit object_type + 22-bit instance into 4-byte big-endian word."""
+    val = ((int(object_type) & 0x3FF) << 22) | (int(instance) & 0x3FFFFF)
+    return struct.pack("!I", val)
+
+
+def bacnet_decode_object_id(data: bytes) -> Tuple[int, int]:
+    """Decode 4-byte BACnet Object Identifier -> (object_type, instance)."""
+    if len(data) != 4:
+        raise ValueError(f"BACnet ObjectIdentifier requires 4 bytes, got {len(data)}")
+    val = struct.unpack("!I", data)[0]
+    return (val >> 22) & 0x3FF, val & 0x3FFFFF
+
+
+def bacnet_object_type_name(object_type: int) -> str:
+    return BACNET_OBJECT_TYPE_NAMES.get(int(object_type), f"T{int(object_type)}")
+
+
+def bacnet_parse_object_ref(spec: str) -> Tuple[int, int]:
+    """Parse 'AI:0', 'AV:1', 'analog-input:2', or '0:5' -> (object_type, instance)."""
+    raw = (spec or "").strip()
+    if ":" not in raw:
+        raise ValueError(f"Invalid BACnet point '{spec}' (expected TYPE:INSTANCE, e.g. AI:0)")
+    left, right = raw.split(":", 1)
+    key = left.strip().upper()
+    if key.isdigit():
+        obj_type = int(key)
+    elif key in BACNET_OBJECT_TYPES:
+        obj_type = BACNET_OBJECT_TYPES[key]
+    elif key in BACNET_OBJECT_LONG_ALIASES:
+        obj_type = BACNET_OBJECT_LONG_ALIASES[key]
+    else:
+        raise ValueError(f"Unknown BACnet object type '{left}' (use AI/AO/AV/BI/BO/BV/DEV/MSI/MSO/MSV)")
+    instance = int(right.strip())
+    if not (0 <= instance <= 0x3FFFFF):
+        raise ValueError(f"BACnet instance out of range: {instance}")
+    return obj_type, instance
+
+
+def parse_bacnet_points_spec(spec: str) -> List[Tuple[int, int]]:
+    """Parse comma-separated BACnet points like 'AI:0, AI:1, AV:0, BI:0'."""
+    points: List[Tuple[int, int]] = []
+    for part in (spec or "").replace(";", ",").split(","):
+        token = part.strip()
+        if not token:
+            continue
+        points.append(bacnet_parse_object_ref(token))
+    if not points:
+        raise ValueError("No BACnet points specified (e.g. AI:0, AV:0, BI:0)")
+    return points
+
+
+def _bac_encode_uint_bytes(value: int) -> bytes:
+    n = max(0, int(value))
+    if n == 0:
+        return b"\x00"
+    length = (n.bit_length() + 7) // 8
+    return n.to_bytes(length, "big")
+
+
+def _bac_encode_sint_bytes(value: int) -> bytes:
+    n = int(value)
+    for length in (1, 2, 3, 4):
+        low = -(1 << (length * 8 - 1))
+        high = (1 << (length * 8 - 1)) - 1
+        if low <= n <= high:
+            return n.to_bytes(length, "big", signed=True)
+    return n.to_bytes(8, "big", signed=True)
+
+
+def _bac_encode_tag_header(tag_num: int, is_context: bool, length: int) -> bytes:
+    """Encode BACnet ASN.1 tag header with extended tag/length if needed."""
+    cls_bit = 0x08 if is_context else 0x00
+    ext_tag = b""
+    if tag_num < 15:
+        t_nibble = tag_num << 4
+    else:
+        t_nibble = 0xF0
+        ext_tag = bytes([tag_num & 0xFF])
+
+    ext_len = b""
+    if length < 5:
+        l_nibble = length
+    elif length <= 253:
+        l_nibble = 5
+        ext_len = bytes([length])
+    elif length <= 65535:
+        l_nibble = 5
+        ext_len = bytes([254]) + struct.pack("!H", length)
+    else:
+        l_nibble = 5
+        ext_len = bytes([255]) + struct.pack("!I", length)
+
+    return bytes([t_nibble | cls_bit | l_nibble]) + ext_tag + ext_len
+
+
+def _bac_encode_context_uint(tag_num: int, value: int) -> bytes:
+    raw = _bac_encode_uint_bytes(value)
+    return _bac_encode_tag_header(tag_num, True, len(raw)) + raw
+
+
+def _bac_encode_context_object_id(tag_num: int, obj_type: int, instance: int) -> bytes:
+    raw = bacnet_encode_object_id(obj_type, instance)
+    return _bac_encode_tag_header(tag_num, True, 4) + raw
+
+
+def _bac_encode_opening_tag(tag_num: int) -> bytes:
+    if tag_num < 15:
+        return bytes([(tag_num << 4) | 0x0E])
+    return bytes([0xFE, tag_num & 0xFF])
+
+
+def _bac_encode_closing_tag(tag_num: int) -> bytes:
+    if tag_num < 15:
+        return bytes([(tag_num << 4) | 0x0F])
+    return bytes([0xFF, tag_num & 0xFF])
+
+
+def bacnet_encode_app_value(value: Any, value_type: str = "auto") -> bytes:
+    """Encode a Python value as a BACnet Application-tagged primitive."""
+    vt = (value_type or "auto").strip().lower()
+    if vt == "null" or value is None or (isinstance(value, str) and value.strip().lower() == "null"):
+        return b"\x00"  # App tag 0 (Null), len 0
+
+    if vt == "bool" or (vt == "auto" and isinstance(value, bool)):
+        bval = bool(value) if not isinstance(value, str) else value.strip().lower() in ("1", "true", "on", "active", "yes")
+        return bytes([0x11 if bval else 0x10])
+
+    if vt in ("enum", "enumerated"):
+        ival = int(float(value)) if not isinstance(value, bool) else (1 if value else 0)
+        raw = _bac_encode_uint_bytes(ival)
+        return _bac_encode_tag_header(9, False, len(raw)) + raw
+
+    if vt in ("uint", "unsigned"):
+        ival = int(float(value))
+        raw = _bac_encode_uint_bytes(ival)
+        return _bac_encode_tag_header(2, False, len(raw)) + raw
+
+    if vt in ("int", "sint", "signed"):
+        ival = int(float(value))
+        raw = _bac_encode_sint_bytes(ival)
+        return _bac_encode_tag_header(3, False, len(raw)) + raw
+
+    if vt in ("real", "float") or (vt == "auto" and isinstance(value, float)):
+        raw = struct.pack("!f", float(value))
+        return _bac_encode_tag_header(4, False, 4) + raw
+
+    if vt == "double":
+        raw = struct.pack("!d", float(value))
+        return _bac_encode_tag_header(5, False, 8) + raw
+
+    if vt in ("oid", "object_id") or (
+        vt == "auto" and isinstance(value, tuple) and len(value) == 2 and all(isinstance(x, int) for x in value)
+    ):
+        raw = bacnet_encode_object_id(int(value[0]), int(value[1]))
+        return _bac_encode_tag_header(12, False, 4) + raw
+
+    if vt == "bitstring":
+        # value as iterable of bools/ints, e.g. [0,0,0,0] for status-flags
+        bits = list(value) if isinstance(value, (list, tuple)) else [0, 0, 0, 0]
+        unused = (8 - (len(bits) % 8)) % 8
+        byte_val = 0
+        out = bytearray([unused])
+        for idx, bit in enumerate(bits):
+            if bit:
+                byte_val |= 1 << (7 - (idx % 8))
+            if (idx % 8) == 7:
+                out.append(byte_val)
+                byte_val = 0
+        if len(bits) % 8 != 0 or not bits:
+            out.append(byte_val)
+        return _bac_encode_tag_header(8, False, len(out)) + bytes(out)
+
+    if vt == "auto" and isinstance(value, int):
+        if value >= 0:
+            raw = _bac_encode_uint_bytes(value)
+            return _bac_encode_tag_header(2, False, len(raw)) + raw
+        raw = _bac_encode_sint_bytes(value)
+        return _bac_encode_tag_header(3, False, len(raw)) + raw
+
+    # Character String (UTF-8 charset byte 0x00)
+    text = str(value).encode("utf-8", errors="replace")
+    payload = b"\x00" + text
+    return _bac_encode_tag_header(7, False, len(payload)) + payload
+
+
+def _bac_decode_tag(data: bytes, offset: int) -> Tuple[int, bool, str, bytes, int]:
+    """Decode one BACnet tag at offset.
+
+    Returns (tag_num, is_context, kind, payload_bytes, next_offset)
+    where kind is 'value', 'open', or 'close'.
+    """
+    if offset >= len(data):
+        raise ValueError("Unexpected end of BACnet APDU")
+    b0 = data[offset]
+    offset += 1
+    tag_num = (b0 >> 4) & 0x0F
+    is_context = bool(b0 & 0x08)
+    lvt = b0 & 0x07
+
+    if tag_num == 15:
+        if offset >= len(data):
+            raise ValueError("Truncated extended BACnet tag")
+        tag_num = data[offset]
+        offset += 1
+
+    if is_context and lvt == 6:
+        return tag_num, True, "open", b"", offset
+    if is_context and lvt == 7:
+        return tag_num, True, "close", b"", offset
+
+    # Application Boolean encodes its boolean value directly in LVT (0 or 1)
+    if (not is_context) and tag_num == 1:
+        return tag_num, False, "value", bytes([1 if lvt else 0]), offset
+
+    if lvt < 5:
+        length = lvt
+    else:
+        if offset >= len(data):
+            raise ValueError("Truncated extended BACnet length")
+        l1 = data[offset]
+        offset += 1
+        if l1 < 254:
+            length = l1
+        elif l1 == 254:
+            if offset + 2 > len(data):
+                raise ValueError("Truncated 16-bit BACnet length")
+            length = struct.unpack("!H", data[offset : offset + 2])[0]
+            offset += 2
+        else:
+            if offset + 4 > len(data):
+                raise ValueError("Truncated 32-bit BACnet length")
+            length = struct.unpack("!I", data[offset : offset + 4])[0]
+            offset += 4
+
+    if offset + length > len(data):
+        raise ValueError("Truncated BACnet tag value")
+    payload = data[offset : offset + length]
+    return tag_num, is_context, "value", payload, offset + length
+
+
+def _bac_decode_app_value(tag_num: int, payload: bytes) -> Any:
+    """Decode BACnet application-tagged value bytes into Python object."""
+    if tag_num == 0:  # Null
+        return None
+    if tag_num == 1:  # Boolean
+        return bool(payload[0]) if payload else False
+    if tag_num == 2:  # Unsigned Integer
+        return int.from_bytes(payload, "big") if payload else 0
+    if tag_num == 3:  # Signed Integer
+        return int.from_bytes(payload, "big", signed=True) if payload else 0
+    if tag_num == 4:  # Real (IEEE 754 float32)
+        if len(payload) == 4:
+            return round(struct.unpack("!f", payload)[0], 4)
+        return 0.0
+    if tag_num == 5:  # Double (IEEE 754 float64)
+        if len(payload) == 8:
+            return round(struct.unpack("!d", payload)[0], 6)
+        return 0.0
+    if tag_num == 6:  # Octet String
+        return payload.hex()
+    if tag_num == 7:  # Character String
+        if not payload:
+            return ""
+        charset = payload[0]
+        raw = payload[1:]
+        if charset == 0:
+            return raw.decode("utf-8", errors="replace")
+        if charset == 4:
+            return raw.decode("utf-16-be", errors="replace")
+        return raw.decode("latin-1", errors="replace")
+    if tag_num == 8:  # Bit String
+        if not payload:
+            return ""
+        unused = payload[0]
+        bits: List[str] = []
+        for b in payload[1:]:
+            for shift in range(7, -1, -1):
+                bits.append("1" if (b & (1 << shift)) else "0")
+        if unused > 0 and unused <= len(bits):
+            bits = bits[:-unused]
+        return "".join(bits)
+    if tag_num == 9:  # Enumerated
+        return int.from_bytes(payload, "big") if payload else 0
+    if tag_num == 12:  # Object Identifier
+        if len(payload) == 4:
+            ot, inst = bacnet_decode_object_id(payload)
+            return (ot, inst)
+        return payload.hex()
+    return payload.hex()
+
+
+# =============================================================================
+# BVLC / NPDU / APDU Frame Builders & Parsers
+# =============================================================================
+
+
+def _bac_wrap_bvlc_npdu(apdu: bytes, broadcast: bool = False, expecting_reply: bool = False) -> bytes:
+    """Wrap APDU in NPDU + BVLC header."""
+    if broadcast:
+        # Global broadcast DNET=0xFFFF, DLEN=0, hop_count=255
+        npdu = b"\x01\x20\xff\xff\x00\xff"
+        bvlc_func = BACNET_BVLC_ORIGINAL_BROADCAST
+    else:
+        ctrl = 0x04 if expecting_reply else 0x00
+        npdu = bytes([0x01, ctrl])
+        bvlc_func = BACNET_BVLC_ORIGINAL_UNICAST
+    total_len = 4 + len(npdu) + len(apdu)
+    bvlc = struct.pack("!BBH", BACNET_BVLC_TYPE, bvlc_func, total_len)
+    return bvlc + npdu + apdu
+
+
+def _bac_unwrap_bvlc_npdu(packet: bytes) -> Optional[bytes]:
+    """Strip BVLC + NPDU layers and return raw APDU bytes (or None if not APDU)."""
+    if len(packet) < 6 or packet[0] != BACNET_BVLC_TYPE:
+        return None
+    bvlc_func = packet[1]
+    bvlc_len = struct.unpack("!H", packet[2:4])[0]
+    if bvlc_len > len(packet):
+        return None
+    offset = 4
+    if bvlc_func == 0x04:
+        # Forwarded-NPDU has 6-byte originating IP:port
+        offset += 6
+    elif bvlc_func not in (BACNET_BVLC_ORIGINAL_UNICAST, BACNET_BVLC_ORIGINAL_BROADCAST):
+        return None
+
+    if offset + 2 > bvlc_len:
+        return None
+    npdu_ver = packet[offset]
+    npdu_ctrl = packet[offset + 1]
+    if npdu_ver != 0x01:
+        return None
+    offset += 2
+
+    # Bit 7 = network layer message (not APDU)
+    if npdu_ctrl & 0x80:
+        return None
+    # Bit 5 = DNET/DLEN/DADR present
+    has_dnet = bool(npdu_ctrl & 0x20)
+    if has_dnet:
+        if offset + 3 > bvlc_len:
+            return None
+        dlen = packet[offset + 2]
+        offset += 3 + dlen
+    # Bit 3 = SNET/SLEN/SADR present
+    if npdu_ctrl & 0x08:
+        if offset + 3 > bvlc_len:
+            return None
+        slen = packet[offset + 2]
+        offset += 3 + slen
+    if has_dnet:
+        # Hop count byte
+        offset += 1
+
+    if offset >= bvlc_len:
+        return None
+    return packet[offset:bvlc_len]
+
+
+def bacnet_build_who_is(
+    low_limit: Optional[int] = None,
+    high_limit: Optional[int] = None,
+    broadcast: bool = True,
+) -> bytes:
+    """Build BACnet/IP Who-Is frame."""
+    apdu = bytearray([0x10, 0x08])  # Unconfirmed-REQ, Who-Is
+    if low_limit is not None and high_limit is not None:
+        apdu += _bac_encode_context_uint(0, int(low_limit))
+        apdu += _bac_encode_context_uint(1, int(high_limit))
+    return _bac_wrap_bvlc_npdu(bytes(apdu), broadcast=broadcast, expecting_reply=False)
+
+
+def bacnet_build_i_am(
+    device_id: int,
+    max_apdu: int = 1476,
+    segmentation: int = 3,
+    vendor_id: int = 555,
+    broadcast: bool = False,
+) -> bytes:
+    """Build BACnet/IP I-Am frame."""
+    apdu = bytearray([0x10, 0x00])  # Unconfirmed-REQ, I-Am
+    apdu += bacnet_encode_app_value((8, int(device_id)), "oid")
+    apdu += bacnet_encode_app_value(int(max_apdu), "uint")
+    apdu += bacnet_encode_app_value(int(segmentation), "enum")
+    apdu += bacnet_encode_app_value(int(vendor_id), "uint")
+    return _bac_wrap_bvlc_npdu(bytes(apdu), broadcast=broadcast, expecting_reply=False)
+
+
+def bacnet_parse_i_am(packet: bytes) -> Optional[Dict[str, int]]:
+    """Parse an I-Am UDP packet -> dict(device_id, max_apdu, segmentation, vendor_id)."""
+    apdu = _bac_unwrap_bvlc_npdu(packet)
+    if not apdu or len(apdu) < 4:
+        return None
+    if (apdu[0] & 0xF0) != 0x10 or apdu[1] != 0x00:
+        return None
+    try:
+        off = 2
+        t1, c1, _, p1, off = _bac_decode_tag(apdu, off)
+        t2, c2, _, p2, off = _bac_decode_tag(apdu, off)
+        t3, c3, _, p3, off = _bac_decode_tag(apdu, off)
+        t4, c4, _, p4, off = _bac_decode_tag(apdu, off)
+        if c1 or t1 != 12 or len(p1) != 4:
+            return None
+        obj_type, dev_id = bacnet_decode_object_id(p1)
+        if obj_type != 8:
+            return None
+        return {
+            "device_id": dev_id,
+            "max_apdu": int(_bac_decode_app_value(t2, p2)),
+            "segmentation": int(_bac_decode_app_value(t3, p3)),
+            "vendor_id": int(_bac_decode_app_value(t4, p4)),
+        }
+    except Exception:
+        return None
+
+
+def bacnet_build_read_property(
+    object_type: int,
+    instance: int,
+    property_id: int = 85,
+    invoke_id: int = 1,
+    array_index: Optional[int] = None,
+) -> bytes:
+    """Build BACnet/IP Confirmed ReadProperty request."""
+    apdu = bytearray([0x00, 0x05, int(invoke_id) & 0xFF, 0x0C])
+    apdu += _bac_encode_context_object_id(0, object_type, instance)
+    apdu += _bac_encode_context_uint(1, property_id)
+    if array_index is not None:
+        apdu += _bac_encode_context_uint(2, int(array_index))
+    return _bac_wrap_bvlc_npdu(bytes(apdu), broadcast=False, expecting_reply=True)
+
+
+def bacnet_build_write_property(
+    object_type: int,
+    instance: int,
+    value: Any,
+    property_id: int = 85,
+    value_type: str = "auto",
+    priority: Optional[int] = None,
+    invoke_id: int = 1,
+    array_index: Optional[int] = None,
+) -> bytes:
+    """Build BACnet/IP Confirmed WriteProperty request (supports priority 1..16 and Null relinquish)."""
+    apdu = bytearray([0x00, 0x05, int(invoke_id) & 0xFF, 0x0F])
+    apdu += _bac_encode_context_object_id(0, object_type, instance)
+    apdu += _bac_encode_context_uint(1, property_id)
+    if array_index is not None:
+        apdu += _bac_encode_context_uint(2, int(array_index))
+    apdu += _bac_encode_opening_tag(3)
+    apdu += bacnet_encode_app_value(value, value_type)
+    apdu += _bac_encode_closing_tag(3)
+    if priority is not None:
+        prio = max(1, min(16, int(priority)))
+        apdu += _bac_encode_context_uint(4, prio)
+    return _bac_wrap_bvlc_npdu(bytes(apdu), broadcast=False, expecting_reply=True)
+
+
+def bacnet_parse_apdu_reply(packet: bytes, expected_invoke_id: Optional[int] = None) -> Tuple[bool, Any, Optional[str]]:
+    """Parse Complex-ACK, Simple-ACK, Error, Reject, or Abort APDU.
+
+    Returns (ok, value, error_str).
+    """
+    apdu = _bac_unwrap_bvlc_npdu(packet)
+    if not apdu or len(apdu) < 3:
+        return False, None, "Invalid or truncated BACnet/IP frame"
+
+    pdu_type = (apdu[0] >> 4) & 0x0F
+    invoke_id = apdu[1]
+    if expected_invoke_id is not None and invoke_id != (expected_invoke_id & 0xFF):
+        return False, None, f"Mismatched invoke_id ({invoke_id} != {expected_invoke_id & 0xFF})"
+
+    if pdu_type == 2:  # Simple-ACK
+        return True, True, None
+
+    if pdu_type == 3:  # Complex-ACK
+        if len(apdu) < 4:
+            return False, None, "Truncated Complex-ACK"
+        off = 3  # skip pdu_type, invoke_id, service_choice
+        values: List[Any] = []
+        in_value_block = False
+        while off < len(apdu):
+            tag_num, is_ctx, kind, payload, off = _bac_decode_tag(apdu, off)
+            if is_ctx and tag_num == 3 and kind == "open":
+                in_value_block = True
+                continue
+            if is_ctx and tag_num == 3 and kind == "close":
+                in_value_block = False
+                continue
+            if in_value_block and not is_ctx and kind == "value":
+                values.append(_bac_decode_app_value(tag_num, payload))
+        if len(values) == 1:
+            return True, values[0], None
+        return True, values, None
+
+    if pdu_type == 5:  # Error-PDU
+        try:
+            off = 3
+            t1, _, _, p1, off = _bac_decode_tag(apdu, off)
+            t2, _, _, p2, off = _bac_decode_tag(apdu, off)
+            ecls = int(_bac_decode_app_value(t1, p1))
+            ecode = int(_bac_decode_app_value(t2, p2))
+            cls_name = BACNET_ERROR_CLASSES.get(ecls, str(ecls))
+            code_name = BACNET_ERROR_CODES.get(ecode, str(ecode))
+            return False, None, f"BACnet Error: {cls_name}/{code_name}"
+        except Exception:
+            return False, None, "BACnet Error-PDU"
+
+    if pdu_type == 6:  # Reject
+        reason = apdu[2] if len(apdu) > 2 else 0
+        return False, None, f"BACnet Reject (reason={reason})"
+
+    if pdu_type == 7:  # Abort
+        reason = apdu[2] if len(apdu) > 2 else 0
+        return False, None, f"BACnet Abort (reason={reason})"
+
+    return False, None, f"Unexpected BACnet PDU type {pdu_type}"
+
+
+# =============================================================================
+# BACnet/IP Client Operations (Discovery, ReadProperty, WriteProperty, Poller)
+# =============================================================================
+
+
+def _bac_udp_exchange(
+    ip: str,
+    port: int,
+    frame: bytes,
+    timeout_sec: float = 1.5,
+    expected_invoke_id: Optional[int] = None,
+) -> Tuple[bool, Any, Optional[str], float]:
+    t0 = time.perf_counter()
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.settimeout(max(0.15, float(timeout_sec)))
+        sock.sendto(frame, (ip, int(port)))
+        deadline = time.monotonic() + max(0.15, float(timeout_sec))
+        while True:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                return False, None, "Timeout waiting for BACnet reply", (time.perf_counter() - t0) * 1000.0
+            sock.settimeout(rem)
+            try:
+                data, _ = sock.recvfrom(4096)
+            except socket.timeout:
+                return False, None, "Timeout waiting for BACnet reply", (time.perf_counter() - t0) * 1000.0
+            ok, val, err = bacnet_parse_apdu_reply(data, expected_invoke_id=expected_invoke_id)
+            if err and "Mismatched invoke_id" in err:
+                continue
+            rtt = round((time.perf_counter() - t0) * 1000.0, 2)
+            return ok, val, err, rtt
+    except Exception as exc:
+        rtt = round((time.perf_counter() - t0) * 1000.0, 2)
+        return False, None, str(exc), rtt
+    finally:
+        try:
+            sock.close()
+        except Exception:
+            pass
+
+
+def bacnet_read_property(
+    ip: str,
+    object_type: int,
+    instance: int,
+    property_id: int = 85,
+    port: int = BACNET_DEFAULT_PORT,
+    timeout_sec: float = 1.5,
+    array_index: Optional[int] = None,
+    invoke_id: int = 1,
+) -> Tuple[bool, Any, Optional[str], float]:
+    """Read a single BACnet property from a device."""
+    frame = bacnet_build_read_property(
+        object_type=object_type,
+        instance=instance,
+        property_id=property_id,
+        invoke_id=invoke_id,
+        array_index=array_index,
+    )
+    return _bac_udp_exchange(ip, port, frame, timeout_sec=timeout_sec, expected_invoke_id=invoke_id)
+
+
+def bacnet_write_property(
+    ip: str,
+    object_type: int,
+    instance: int,
+    value: Any,
+    property_id: int = 85,
+    value_type: str = "auto",
+    priority: Optional[int] = None,
+    port: int = BACNET_DEFAULT_PORT,
+    timeout_sec: float = 1.5,
+    invoke_id: int = 2,
+) -> Tuple[bool, Optional[str], float]:
+    """Write a BACnet property (supports priority 1..16 and Null relinquish)."""
+    # Auto-pick Enumerated for Binary objects (BI/BO/BV) unless explicit null
+    vt = value_type
+    if vt == "auto" and object_type in (3, 4, 5) and value is not None:
+        if isinstance(value, str) and value.strip().lower() == "null":
+            vt = "null"
+        else:
+            vt = "enum"
+    elif vt == "auto" and object_type in (0, 1, 2) and value is not None:
+        if isinstance(value, str) and value.strip().lower() == "null":
+            vt = "null"
+        else:
+            vt = "real"
+    frame = bacnet_build_write_property(
+        object_type=object_type,
+        instance=instance,
+        value=value,
+        property_id=property_id,
+        value_type=vt,
+        priority=priority,
+        invoke_id=invoke_id,
+    )
+    ok, _, err, rtt = _bac_udp_exchange(ip, port, frame, timeout_sec=timeout_sec, expected_invoke_id=invoke_id)
+    return ok, err, rtt
+
+
+def bacnet_read_object_list(
+    ip: str,
+    device_id: int,
+    port: int = BACNET_DEFAULT_PORT,
+    timeout_sec: float = 1.5,
+    max_objects: int = 64,
+    read_values: bool = True,
+) -> Tuple[List[BacnetObjectPoint], Optional[str]]:
+    """Read a BACnet device's object-list and optionally fetch object-name & present-value."""
+    ok, raw_list, err, _ = bacnet_read_property(
+        ip, 8, int(device_id), property_id=76, port=port, timeout_sec=timeout_sec, invoke_id=10
+    )
+    oids: List[Tuple[int, int]] = []
+    if ok and isinstance(raw_list, list):
+        for item in raw_list:
+            if isinstance(item, tuple) and len(item) == 2:
+                oids.append((int(item[0]), int(item[1])))
+    elif ok and isinstance(raw_list, tuple) and len(raw_list) == 2:
+        oids.append((int(raw_list[0]), int(raw_list[1])))
+    else:
+        # Fallback: try reading array_index=0 (count), then index 1..N
+        ok0, count_val, err0, _ = bacnet_read_property(
+            ip, 8, int(device_id), property_id=76, port=port, timeout_sec=timeout_sec, array_index=0, invoke_id=11
+        )
+        if not ok0 or not isinstance(count_val, int):
+            return [], err or err0 or "Failed to read object-list"
+        for idx in range(1, min(count_val, max_objects) + 1):
+            oki, item, _, _ = bacnet_read_property(
+                ip, 8, int(device_id), property_id=76, port=port, timeout_sec=timeout_sec, array_index=idx, invoke_id=(11 + idx) & 0xFF
+            )
+            if oki and isinstance(item, tuple) and len(item) == 2:
+                oids.append((int(item[0]), int(item[1])))
+
+    points: List[BacnetObjectPoint] = []
+    inv = 20
+    for ot, inst in oids[:max_objects]:
+        pt = BacnetObjectPoint(
+            object_type=ot,
+            object_type_name=bacnet_object_type_name(ot),
+            instance=inst,
+        )
+        if read_values:
+            inv = (inv + 1) & 0xFF
+            ok_n, name_v, _, _ = bacnet_read_property(ip, ot, inst, property_id=77, port=port, timeout_sec=min(timeout_sec, 0.8), invoke_id=inv)
+            if ok_n and name_v is not None:
+                pt.object_name = str(name_v)
+            if ot != 8:
+                inv = (inv + 1) & 0xFF
+                ok_v, val_v, _, _ = bacnet_read_property(ip, ot, inst, property_id=85, port=port, timeout_sec=min(timeout_sec, 0.8), invoke_id=inv)
+                if ok_v:
+                    pt.present_value = val_v
+                inv = (inv + 1) & 0xFF
+                ok_u, unit_v, _, _ = bacnet_read_property(ip, ot, inst, property_id=117, port=port, timeout_sec=min(timeout_sec, 0.6), invoke_id=inv)
+                if ok_u and isinstance(unit_v, int):
+                    pt.units = BACNET_UNITS.get(unit_v, str(unit_v))
+        points.append(pt)
+    return points, None
+
+
+def discover_bacnet_devices(
+    target: str = "255.255.255.255",
+    port: int = BACNET_DEFAULT_PORT,
+    timeout_sec: float = 2.0,
+    low_limit: Optional[int] = None,
+    high_limit: Optional[int] = None,
+    enrich: bool = True,
+    stop_event: Optional[threading.Event] = None,
+    on_device: Optional[Callable[[BacnetDeviceEntry], None]] = None,
+) -> BacnetScanResult:
+    """Discover BACnet/IP devices via Who-Is (broadcast or unicast IP/range) -> I-Am."""
+    t0 = time.perf_counter()
+    raw_target = (target or "255.255.255.255").strip()
+    is_broadcast = raw_target.lower() in ("broadcast", "255.255.255.255", "*") or raw_target.endswith(".255")
+
+    result = BacnetScanResult(
+        target=raw_target,
+        port=int(port),
+        low_limit=low_limit,
+        high_limit=high_limit,
+        scanned_at=_bac_now_iso(),
+    )
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    seen: Dict[Tuple[str, int, int], BacnetDeviceEntry] = {}
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if is_broadcast:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            dest_ip = "255.255.255.255" if raw_target.lower() in ("broadcast", "*") else raw_target
+            frame = bacnet_build_who_is(low_limit=low_limit, high_limit=high_limit, broadcast=True)
+            sock.sendto(frame, (dest_ip, int(port)))
+        else:
+            targets = parse_target_spec(raw_target, max_hosts=256)
+            frame = bacnet_build_who_is(low_limit=low_limit, high_limit=high_limit, broadcast=False)
+            for ip in targets:
+                if stop_event and stop_event.is_set():
+                    break
+                try:
+                    sock.sendto(frame, (ip, int(port)))
+                except Exception:
+                    pass
+
+        deadline = time.monotonic() + max(0.3, float(timeout_sec))
+        while True:
+            if stop_event and stop_event.is_set():
+                break
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                break
+            sock.settimeout(min(0.25, rem))
+            try:
+                data, addr = sock.recvfrom(4096)
+            except socket.timeout:
+                continue
+            except Exception:
+                break
+            iam = bacnet_parse_i_am(data)
+            if not iam:
+                continue
+            dev_id = iam["device_id"]
+            if low_limit is not None and dev_id < low_limit:
+                continue
+            if high_limit is not None and dev_id > high_limit:
+                continue
+            key = (addr[0], addr[1], dev_id)
+            if key in seen:
+                continue
+            vid = iam["vendor_id"]
+            entry = BacnetDeviceEntry(
+                ip=addr[0],
+                port=addr[1],
+                device_id=dev_id,
+                max_apdu=iam["max_apdu"],
+                segmentation=iam["segmentation"],
+                vendor_id=vid,
+                vendor_name=BACNET_VENDORS.get(vid, f"Vendor-{vid}"),
+                rtt_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            )
+            seen[key] = entry
+            result.devices.append(entry)
+            if on_device:
+                try:
+                    on_device(entry)
+                except Exception:
+                    pass
+    finally:
+        try:
+            sock.close()
+        except Exception:
+            pass
+
+    if enrich and result.devices and not (stop_event and stop_event.is_set()):
+        for dev in result.devices:
+            if stop_event and stop_event.is_set():
+                break
+            ok_n, val_n, _, _ = bacnet_read_property(dev.ip, 8, dev.device_id, 77, port=dev.port, timeout_sec=0.6, invoke_id=31)
+            if ok_n and val_n is not None:
+                dev.object_name = str(val_n)
+            ok_m, val_m, _, _ = bacnet_read_property(dev.ip, 8, dev.device_id, 70, port=dev.port, timeout_sec=0.6, invoke_id=32)
+            if ok_m and val_m is not None:
+                dev.model_name = str(val_m)
+            ok_v, val_v, _, _ = bacnet_read_property(dev.ip, 8, dev.device_id, 121, port=dev.port, timeout_sec=0.6, invoke_id=33)
+            if ok_v and val_v is not None:
+                dev.vendor_name = str(val_v)
+            ok_f, val_f, _, _ = bacnet_read_property(dev.ip, 8, dev.device_id, 44, port=dev.port, timeout_sec=0.6, invoke_id=34)
+            if ok_f and val_f is not None:
+                dev.firmware = str(val_f)
+
+    result.devices.sort(key=lambda d: (d.device_id, d.ip))
+    result.elapsed_sec = round(time.perf_counter() - t0, 3)
+    return result
+
+
+def poll_bacnet_points(
+    ip: str,
+    points_spec: str,
+    port: int = BACNET_DEFAULT_PORT,
+    interval_sec: float = 1.0,
+    count: int = 0,
+    timeout_sec: float = 1.5,
+    stop_event: Optional[threading.Event] = None,
+    on_sample: Optional[Callable[[BacnetPollSample], None]] = None,
+) -> BacnetPollResult:
+    """Continuously (count=0) or finitely poll BACnet/IP present-value across points."""
+    parsed = parse_bacnet_points_spec(points_spec)
+    res = BacnetPollResult(
+        ip=ip,
+        port=int(port),
+        points_spec=points_spec,
+        count=int(count),
+        interval_sec=float(interval_sec),
+    )
+    seq = 0
+    inv = 1
+    while True:
+        if stop_event and stop_event.is_set():
+            break
+        if count > 0 and seq >= count:
+            break
+        seq += 1
+        t0 = time.perf_counter()
+        values: Dict[str, Any] = {}
+        errors: List[str] = []
+        for ot, inst in parsed:
+            if stop_event and stop_event.is_set():
+                break
+            key = f"{bacnet_object_type_name(ot)}:{inst}"
+            inv = (inv % 250) + 1
+            ok, val, err, _ = bacnet_read_property(
+                ip, ot, inst, property_id=85, port=int(port), timeout_sec=timeout_sec, invoke_id=inv
+            )
+            if ok:
+                values[key] = val
+            else:
+                errors.append(f"{key}: {err or 'err'}")
+        rtt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        sample = BacnetPollSample(
+            seq=seq,
+            timestamp=_bac_now_hms(),
+            ok=len(values) > 0 and len(errors) == 0,
+            rtt_ms=rtt_ms,
+            values=values,
+            error="; ".join(errors) if errors else None,
+        )
+        res.samples.append(sample)
+        if on_sample:
+            try:
+                on_sample(sample)
+            except Exception:
+                pass
+        if count > 0 and seq >= count:
+            break
+        wait_rem = max(0.05, float(interval_sec) - (time.perf_counter() - t0))
+        if stop_event:
+            if stop_event.wait(wait_rem):
+                break
+        else:
+            time.sleep(wait_rem)
+    return res
+
+
+# =============================================================================
+# Pure-Python BACnet/IP Device Simulator (Who-Is/I-Am, Read/WriteProperty, Priority)
+# =============================================================================
+
+
+class BacnetSimDevice:
+    """In-process BACnet/IP virtual controller (UDP 47808 or ephemeral port)."""
+
+    def __init__(
+        self,
+        bind_host: str = "0.0.0.0",
+        port: int = BACNET_DEFAULT_PORT,
+        device_id: int = 1234,
+        device_name: str = "GBScanner-HVAC-Sim",
+        pattern: str = "sine",
+        update_interval_sec: float = 0.8,
+        on_log: Optional[Callable[[Dict[str, Any]], None]] = None,
+    ) -> None:
+        self.bind_host = bind_host
+        self.port = int(port)
+        self.bound_port = int(port)
+        self.device_id = int(device_id)
+        self.device_name = device_name
+        self.pattern = pattern if pattern in BACNET_SIM_PATTERNS else "sine"
+        self.update_interval_sec = max(0.2, float(update_interval_sec))
+        self.on_log = on_log
+
+        self._lock = threading.RLock()
+        self._stop_event = threading.Event()
+        self._sock: Optional[socket.socket] = None
+        self._rx_thread: Optional[threading.Thread] = None
+        self._gen_thread: Optional[threading.Thread] = None
+        self._running = False
+        self._tick = 0
+        self._req_count = 0
+        self._who_is_count = 0
+        self._read_count = 0
+        self._write_count = 0
+        self._logs: List[Dict[str, Any]] = []
+        self._started_at: Optional[str] = None
+
+        # Simulated HVAC/BMS objects keyed by (obj_type, instance)
+        self._objects: Dict[Tuple[int, int], Dict[str, Any]] = {
+            (0, 0): {"name": "Supply_Temp_C", "value": 22.5, "base": 22.5, "amp": 3.5, "units": 62, "writable": False, "vtype": "real"},
+            (0, 1): {"name": "Return_Temp_C", "value": 24.0, "base": 24.0, "amp": 2.5, "units": 62, "writable": False, "vtype": "real"},
+            (0, 2): {"name": "Duct_Pressure_Pa", "value": 180.0, "base": 180.0, "amp": 45.0, "units": 53, "writable": False, "vtype": "real"},
+            (1, 0): {"name": "Damper_Cmd_Pct", "value": 50.0, "base": 50.0, "amp": 20.0, "units": 98, "writable": True, "vtype": "real", "priority": [None] * 16, "relinquish": 50.0},
+            (2, 0): {"name": "Setpoint_Temp_C", "value": 21.0, "base": 21.0, "amp": 0.0, "units": 62, "writable": True, "vtype": "real", "priority": [None] * 16, "relinquish": 21.0},
+            (2, 1): {"name": "Fan_Speed_Pct", "value": 65.0, "base": 65.0, "amp": 15.0, "units": 98, "writable": True, "vtype": "real", "priority": [None] * 16, "relinquish": 65.0},
+            (3, 0): {"name": "Fan_Status", "value": 1, "base": 1, "amp": 0, "units": 95, "writable": False, "vtype": "enum"},
+            (4, 0): {"name": "Chiller_Enable", "value": 1, "base": 1, "amp": 0, "units": 95, "writable": True, "vtype": "enum", "priority": [None] * 16, "relinquish": 1},
+            (5, 0): {"name": "Alarm_Active", "value": 0, "base": 0, "amp": 0, "units": 95, "writable": True, "vtype": "enum", "priority": [None] * 16, "relinquish": 0},
+        }
+
+    @property
+    def is_running(self) -> bool:
+        return self._running
+
+    def _effective_value(self, obj: Dict[str, Any]) -> Any:
+        if obj.get("writable"):
+            for pv in obj.get("priority", []):
+                if pv is not None:
+                    return pv
+        return obj["value"]
+
+    def _active_priority(self, obj: Dict[str, Any]) -> Optional[int]:
+        if obj.get("writable"):
+            for idx, pv in enumerate(obj.get("priority", []), start=1):
+                if pv is not None:
+                    return idx
+        return None
+
+    def set_pattern(self, pattern: str) -> None:
+        if pattern in BACNET_SIM_PATTERNS:
+            with self._lock:
+                self.pattern = pattern
+
+    def set_point_value(self, point_key: str, value: Any, priority: Optional[int] = None) -> bool:
+        try:
+            ot, inst = bacnet_parse_object_ref(point_key)
+        except Exception:
+            return False
+        with self._lock:
+            obj = self._objects.get((ot, inst))
+            if not obj:
+                return False
+            is_null = value is None or (isinstance(value, str) and value.strip().lower() == "null")
+            if obj.get("writable") and priority is not None:
+                p_idx = max(1, min(16, int(priority))) - 1
+                if is_null:
+                    obj["priority"][p_idx] = None
+                else:
+                    obj["priority"][p_idx] = int(float(value)) if obj["vtype"] == "enum" else round(float(value), 3)
+            elif not is_null:
+                val = int(float(value)) if obj["vtype"] == "enum" else round(float(value), 3)
+                obj["value"] = val
+                obj["base"] = val
+                if obj.get("writable"):
+                    obj["relinquish"] = val
+            return True
+
+    def get_points_snapshot(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            out: List[Dict[str, Any]] = []
+            for (ot, inst), obj in self._objects.items():
+                out.append(
+                    {
+                        "key": f"{bacnet_object_type_name(ot)}:{inst}",
+                        "object_type": ot,
+                        "instance": inst,
+                        "name": obj["name"],
+                        "value": self._effective_value(obj),
+                        "units": BACNET_UNITS.get(obj["units"], ""),
+                        "writable": bool(obj.get("writable")),
+                        "active_priority": self._active_priority(obj),
+                    }
+                )
+            return out
+
+    def get_numeric_snapshot(self) -> Dict[str, float]:
+        with self._lock:
+            out: Dict[str, float] = {}
+            for (ot, inst), obj in self._objects.items():
+                val = self._effective_value(obj)
+                if isinstance(val, (int, float)):
+                    out[f"{bacnet_object_type_name(ot)}:{inst}"] = float(val)
+            return out
+
+    def get_stats(self) -> Dict[str, Any]:
+        with self._lock:
+            return {
+                "running": self._running,
+                "bind_host": self.bind_host,
+                "port": self.bound_port,
+                "device_id": self.device_id,
+                "device_name": self.device_name,
+                "pattern": self.pattern,
+                "requests": self._req_count,
+                "who_is": self._who_is_count,
+                "reads": self._read_count,
+                "writes": self._write_count,
+                "started_at": self._started_at,
+                "points": self.get_points_snapshot(),
+            }
+
+    def get_recent_logs(self, limit: int = 80) -> List[Dict[str, Any]]:
+        with self._lock:
+            return list(self._logs[-limit:])
+
+    def _append_log(self, peer: str, service: str, detail: str, ok: bool = True) -> None:
+        entry = {
+            "seq": self._req_count,
+            "timestamp": _bac_now_hms(),
+            "peer": peer,
+            "service": service,
+            "detail": detail,
+            "ok": ok,
+        }
+        self._logs.append(entry)
+        if len(self._logs) > 300:
+            self._logs = self._logs[-300:]
+        if self.on_log:
+            try:
+                self.on_log(entry)
+            except Exception:
+                pass
+
+    def start(self) -> None:
+        if self._running:
+            return
+        self._stop_event.clear()
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind((self.bind_host, self.port))
+        sock.settimeout(0.3)
+        self._sock = sock
+        self.bound_port = int(sock.getsockname()[1])
+        self._running = True
+        self._started_at = _bac_now_iso()
+        self._rx_thread = threading.Thread(target=self._rx_loop, name="gb-bacnet-sim-rx", daemon=True)
+        self._gen_thread = threading.Thread(target=self._gen_loop, name="gb-bacnet-sim-gen", daemon=True)
+        self._rx_thread.start()
+        self._gen_thread.start()
+
+    def stop(self) -> None:
+        self._running = False
+        self._stop_event.set()
+        if self._sock:
+            try:
+                self._sock.close()
+            except Exception:
+                pass
+            self._sock = None
+        if self._rx_thread and self._rx_thread.is_alive():
+            self._rx_thread.join(timeout=1.0)
+        if self._gen_thread and self._gen_thread.is_alive():
+            self._gen_thread.join(timeout=1.0)
+
+    def _gen_loop(self) -> None:
+        while not self._stop_event.is_set():
+            with self._lock:
+                self._tick += 1
+                pat = self.pattern
+                if pat != "static":
+                    for idx, ((ot, _), obj) in enumerate(self._objects.items()):
+                        if obj["vtype"] != "real" or obj.get("amp", 0.0) <= 0:
+                            continue
+                        if self._active_priority(obj) is not None:
+                            continue  # overridden by BACnet WriteProperty priority
+                        base = float(obj["base"])
+                        amp = float(obj["amp"])
+                        if pat == "sine":
+                            val = base + amp * math.sin((self._tick * 0.25) + idx * 0.9)
+                        elif pat == "increment":
+                            val = base + ((self._tick * 0.5) % (amp * 2.0)) - amp
+                        else:  # random
+                            val = base + random.uniform(-amp, amp)
+                        obj["value"] = round(val, 2)
+            self._stop_event.wait(self.update_interval_sec)
+
+    def _rx_loop(self) -> None:
+        while not self._stop_event.is_set() and self._sock is not None:
+            try:
+                data, addr = self._sock.recvfrom(4096)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            try:
+                reply = self._handle_packet(data, addr)
+                if reply and self._sock is not None:
+                    self._sock.sendto(reply, addr)
+            except Exception:
+                pass
+
+    def _build_error(self, invoke_id: int, service: int, err_cls: int, err_code: int) -> bytes:
+        apdu = bytearray([0x50, invoke_id & 0xFF, service & 0xFF])
+        apdu += bacnet_encode_app_value(err_cls, "enum")
+        apdu += bacnet_encode_app_value(err_code, "enum")
+        return _bac_wrap_bvlc_npdu(bytes(apdu), broadcast=False, expecting_reply=False)
+
+    def _build_read_ack(
+        self,
+        invoke_id: int,
+        obj_type: int,
+        instance: int,
+        prop_id: int,
+        encoded_values: bytes,
+        array_index: Optional[int] = None,
+    ) -> bytes:
+        apdu = bytearray([0x30, invoke_id & 0xFF, 0x0C])
+        apdu += _bac_encode_context_object_id(0, obj_type, instance)
+        apdu += _bac_encode_context_uint(1, prop_id)
+        if array_index is not None:
+            apdu += _bac_encode_context_uint(2, array_index)
+        apdu += _bac_encode_opening_tag(3)
+        apdu += encoded_values
+        apdu += _bac_encode_closing_tag(3)
+        return _bac_wrap_bvlc_npdu(bytes(apdu), broadcast=False, expecting_reply=False)
+
+    def _handle_packet(self, data: bytes, addr: Tuple[str, int]) -> Optional[bytes]:
+        apdu = _bac_unwrap_bvlc_npdu(data)
+        if not apdu or len(apdu) < 2:
+            return None
+        pdu_type = (apdu[0] >> 4) & 0x0F
+        peer = f"{addr[0]}:{addr[1]}"
+
+        # Unconfirmed-Request (Who-Is = 0x08)
+        if pdu_type == 1 and apdu[1] == 0x08:
+            low_lim: Optional[int] = None
+            high_lim: Optional[int] = None
+            off = 2
+            while off < len(apdu):
+                t, c, kind, p, off = _bac_decode_tag(apdu, off)
+                if c and kind == "value":
+                    if t == 0:
+                        low_lim = int.from_bytes(p, "big")
+                    elif t == 1:
+                        high_lim = int.from_bytes(p, "big")
+            if low_lim is not None and self.device_id < low_lim:
+                return None
+            if high_lim is not None and self.device_id > high_lim:
+                return None
+            with self._lock:
+                self._req_count += 1
+                self._who_is_count += 1
+                self._append_log(peer, "Who-Is", f"Replied I-Am (Device {self.device_id})")
+            return bacnet_build_i_am(self.device_id, max_apdu=1476, segmentation=3, vendor_id=555, broadcast=False)
+
+        # Confirmed-Request (ReadProperty=0x0C, WriteProperty=0x0F)
+        if pdu_type == 0 and len(apdu) >= 4:
+            invoke_id = apdu[2]
+            service = apdu[3]
+            if service == 0x0C:
+                return self._handle_read_property(apdu[4:], invoke_id, peer)
+            if service == 0x0F:
+                return self._handle_write_property(apdu[4:], invoke_id, peer)
+        return None
+
+    def _handle_read_property(self, body: bytes, invoke_id: int, peer: str) -> bytes:
+        off = 0
+        obj_type = -1
+        instance = -1
+        prop_id = -1
+        arr_idx: Optional[int] = None
+        while off < len(body):
+            t, c, kind, p, off = _bac_decode_tag(body, off)
+            if c and kind == "value":
+                if t == 0 and len(p) == 4:
+                    obj_type, instance = bacnet_decode_object_id(p)
+                elif t == 1:
+                    prop_id = int.from_bytes(p, "big")
+                elif t == 2:
+                    arr_idx = int.from_bytes(p, "big")
+
+        with self._lock:
+            self._req_count += 1
+            self._read_count += 1
+            ref = f"{bacnet_object_type_name(obj_type)}:{instance} prop={prop_id}"
+            # Device object
+            if obj_type == 8 and instance == self.device_id:
+                if prop_id == 77:  # object-name
+                    val_b = bacnet_encode_app_value(self.device_name, "string")
+                elif prop_id == 70:  # model-name
+                    val_b = bacnet_encode_app_value("GBScanner-BACnet-Sim", "string")
+                elif prop_id == 121:  # vendor-name
+                    val_b = bacnet_encode_app_value("GBScanner Virtual BMS", "string")
+                elif prop_id == 120:  # vendor-identifier
+                    val_b = bacnet_encode_app_value(555, "uint")
+                elif prop_id == 44:  # firmware-revision
+                    val_b = bacnet_encode_app_value("1.5.0", "string")
+                elif prop_id == 62:  # max-apdu
+                    val_b = bacnet_encode_app_value(1476, "uint")
+                elif prop_id == 98:  # protocol-version
+                    val_b = bacnet_encode_app_value(1, "uint")
+                elif prop_id == 139:  # protocol-revision
+                    val_b = bacnet_encode_app_value(14, "uint")
+                elif prop_id == 76:  # object-list
+                    all_oids = [(8, self.device_id)] + list(self._objects.keys())
+                    if arr_idx is None:
+                        val_b = b"".join(bacnet_encode_app_value(oid, "oid") for oid in all_oids)
+                    elif arr_idx == 0:
+                        val_b = bacnet_encode_app_value(len(all_oids), "uint")
+                    elif 1 <= arr_idx <= len(all_oids):
+                        val_b = bacnet_encode_app_value(all_oids[arr_idx - 1], "oid")
+                    else:
+                        self._append_log(peer, "ReadProperty", f"{ref} idx={arr_idx} -> invalid-array-index", ok=False)
+                        return self._build_error(invoke_id, 0x0C, 2, 42)
+                else:
+                    self._append_log(peer, "ReadProperty", f"{ref} -> unknown-property", ok=False)
+                    return self._build_error(invoke_id, 0x0C, 2, 32)
+                self._append_log(peer, "ReadProperty", f"{ref} OK")
+                return self._build_read_ack(invoke_id, obj_type, instance, prop_id, val_b, array_index=arr_idx)
+
+            # Simulated point object
+            obj = self._objects.get((obj_type, instance))
+            if not obj:
+                self._append_log(peer, "ReadProperty", f"{ref} -> unknown-object", ok=False)
+                return self._build_error(invoke_id, 0x0C, 1, 31)
+
+            if prop_id == 85:  # present-value
+                val_b = bacnet_encode_app_value(self._effective_value(obj), obj["vtype"])
+            elif prop_id == 77:  # object-name
+                val_b = bacnet_encode_app_value(obj["name"], "string")
+            elif prop_id == 117:  # units
+                val_b = bacnet_encode_app_value(obj["units"], "enum")
+            elif prop_id == 111:  # status-flags
+                val_b = bacnet_encode_app_value([0, 0, 0, 0], "bitstring")
+            elif prop_id == 79:  # object-type
+                val_b = bacnet_encode_app_value(obj_type, "enum")
+            elif prop_id == 75:  # object-identifier
+                val_b = bacnet_encode_app_value((obj_type, instance), "oid")
+            elif prop_id == 104 and obj.get("writable"):  # relinquish-default
+                val_b = bacnet_encode_app_value(obj.get("relinquish", obj["base"]), obj["vtype"])
+            elif prop_id == 87 and obj.get("writable"):  # priority-array
+                prio_arr = obj.get("priority", [None] * 16)
+                val_b = b"".join(
+                    bacnet_encode_app_value(None, "null") if v is None else bacnet_encode_app_value(v, obj["vtype"])
+                    for v in prio_arr
+                )
+            else:
+                self._append_log(peer, "ReadProperty", f"{ref} -> unknown-property", ok=False)
+                return self._build_error(invoke_id, 0x0C, 2, 32)
+
+            self._append_log(peer, "ReadProperty", f"{ref} = {self._effective_value(obj)}")
+            return self._build_read_ack(invoke_id, obj_type, instance, prop_id, val_b, array_index=arr_idx)
+
+    def _handle_write_property(self, body: bytes, invoke_id: int, peer: str) -> bytes:
+        off = 0
+        obj_type = -1
+        instance = -1
+        prop_id = 85
+        priority = 16
+        in_val = False
+        new_val: Any = None
+        has_val = False
+
+        while off < len(body):
+            t, c, kind, p, off = _bac_decode_tag(body, off)
+            if c and t == 3 and kind == "open":
+                in_val = True
+                continue
+            if c and t == 3 and kind == "close":
+                in_val = False
+                continue
+            if in_val and not c and kind == "value":
+                new_val = _bac_decode_app_value(t, p)
+                has_val = True
+                continue
+            if c and kind == "value":
+                if t == 0 and len(p) == 4:
+                    obj_type, instance = bacnet_decode_object_id(p)
+                elif t == 1:
+                    prop_id = int.from_bytes(p, "big")
+                elif t == 4:
+                    priority = max(1, min(16, int.from_bytes(p, "big")))
+
+        with self._lock:
+            self._req_count += 1
+            self._write_count += 1
+            ref = f"{bacnet_object_type_name(obj_type)}:{instance}"
+            obj = self._objects.get((obj_type, instance))
+            if not obj:
+                self._append_log(peer, "WriteProperty", f"{ref} -> unknown-object", ok=False)
+                return self._build_error(invoke_id, 0x0F, 1, 31)
+            if prop_id != 85 or not obj.get("writable"):
+                self._append_log(peer, "WriteProperty", f"{ref} -> write-access-denied", ok=False)
+                return self._build_error(invoke_id, 0x0F, 2, 40)
+            if not has_val:
+                return self._build_error(invoke_id, 0x0F, 2, 44)
+
+            if new_val is None:
+                obj["priority"][priority - 1] = None
+                self._append_log(peer, "WriteProperty", f"{ref} Relinquish @P{priority} -> {self._effective_value(obj)}")
+            else:
+                if obj["vtype"] == "enum":
+                    obj["priority"][priority - 1] = int(bool(new_val)) if isinstance(new_val, bool) else int(float(new_val))
+                else:
+                    obj["priority"][priority - 1] = round(float(new_val), 3)
+                self._append_log(peer, "WriteProperty", f"{ref} = {obj['priority'][priority - 1]} @P{priority}")
+
+        # Simple-ACK
+        apdu = bytes([0x20, invoke_id & 0xFF, 0x0F])
+        return _bac_wrap_bvlc_npdu(apdu, broadcast=False, expecting_reply=False)
+
+
+# =============================================================================
+# Exporters (JSON / CSV / Markdown)
+# =============================================================================
+
+
+def export_bacnet_scan_json(result: BacnetScanResult) -> str:
+    return json.dumps(result.to_dict(), indent=2, ensure_ascii=False)
+
+
+def export_bacnet_scan_csv(result: BacnetScanResult) -> str:
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["ip", "port", "device_id", "object_name", "vendor_id", "vendor_name", "model_name", "firmware", "max_apdu", "rtt_ms"])
+    for d in result.devices:
+        w.writerow([d.ip, d.port, d.device_id, d.object_name, d.vendor_id, d.vendor_name, d.model_name, d.firmware, d.max_apdu, d.rtt_ms])
+    return buf.getvalue()
+
+
+def export_bacnet_scan_markdown(result: BacnetScanResult) -> str:
+    lines = [
+        f"# BACnet/IP Discovery Report (`{result.target}:{result.port}`)",
+        "",
+        f"- Scanned at: `{result.scanned_at}`",
+        f"- Online devices: **{result.online_count}** (elapsed `{result.elapsed_sec}s`)",
+        "",
+        "| Device ID | IP:Port | Name | Vendor | Model | Firmware | RTT (ms) |",
+        "|---:|---|---|---|---|---|---:|",
+    ]
+    for d in result.devices:
+        lines.append(
+            f"| {d.device_id} | {d.target} | {d.object_name or '-'} | {d.vendor_name} ({d.vendor_id}) | {d.model_name or '-'} | {d.firmware or '-'} | {d.rtt_ms if d.rtt_ms is not None else '-'} |"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def export_bacnet_poll_json(result: BacnetPollResult) -> str:
+    return json.dumps(result.to_dict(), indent=2, ensure_ascii=False)
+
+
+def export_bacnet_poll_csv(result: BacnetPollResult) -> str:
+    buf = io.StringIO()
+    keys: List[str] = []
+    for s in result.samples:
+        for k in s.values.keys():
+            if k not in keys:
+                keys.append(k)
+    w = csv.writer(buf)
+    w.writerow(["seq", "timestamp", "ok", "rtt_ms"] + keys + ["error"])
+    for s in result.samples:
+        w.writerow([s.seq, s.timestamp, s.ok, s.rtt_ms] + [s.values.get(k, "") for k in keys] + [s.error or ""])
+    return buf.getvalue()
+
+
+def export_bacnet_poll_markdown(result: BacnetPollResult) -> str:
+    lines = [
+        f"# BACnet/IP Poll Report (`{result.ip}:{result.port}`)",
+        "",
+        f"- Points: `{result.points_spec}`",
+        f"- Samples: **{len(result.samples)}** (OK: {result.success_count}, Err: {result.error_count})",
+        "",
+        "| # | Time | OK | RTT (ms) | Values |",
+        "|---:|---|---|---:|---|",
+    ]
+    for s in result.samples[-100:]:
+        vals = ", ".join(f"{k}={v}" for k, v in s.values.items()) if s.values else (s.error or "-")
+        lines.append(f"| {s.seq} | {s.timestamp} | {'OK' if s.ok else 'ERR'} | {s.rtt_ms if s.rtt_ms is not None else '-'} | {vals} |")
+    return "\n".join(lines) + "\n"
+
+# === ethernet_ip.py ===
+"""Pure-Python EtherNet/IP (ODVA CIP) discovery, explicit CIP/Tag poller, writer & simulator."""
+
+
+import csv
+import io
+import json
+import math
+import random
+import re
+import socket
+import struct
+import threading
+import time
+from datetime import datetime
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+
+
+EIP_DEFAULT_PORT = 44818
+EIP_SIM_PATTERNS = ("static", "sine", "increment", "random")
+
+# EtherNet/IP Encapsulation Commands
+EIP_CMD_NOP = 0x0000
+EIP_CMD_LIST_SERVICES = 0x0004
+EIP_CMD_LIST_IDENTITY = 0x0063
+EIP_CMD_LIST_INTERFACES = 0x0064
+EIP_CMD_REGISTER_SESSION = 0x0065
+EIP_CMD_UNREGISTER_SESSION = 0x0066
+EIP_CMD_SEND_RR_DATA = 0x006F
+
+# CIP Services
+CIP_SVC_GET_ATTR_SINGLE = 0x0E
+CIP_SVC_SET_ATTR_SINGLE = 0x10
+CIP_SVC_READ_TAG = 0x4C
+CIP_SVC_WRITE_TAG = 0x4D
+CIP_SVC_UNCONNECTED_SEND = 0x52
+
+# CIP Elementary Data Type Codes
+CIP_TYPE_CODES: Dict[str, int] = {
+    "BOOL": 0x00C1,
+    "SINT": 0x00C2,
+    "INT": 0x00C3,
+    "DINT": 0x00C4,
+    "LINT": 0x00C5,
+    "USINT": 0x00C6,
+    "UINT": 0x00C7,
+    "UDINT": 0x00C8,
+    "REAL": 0x00CA,
+    "LREAL": 0x00CB,
+    "STRING": 0x00DA,
+}
+CIP_TYPE_NAMES: Dict[int, str] = {v: k for k, v in CIP_TYPE_CODES.items()}
+
+CIP_STATUS_NAMES: Dict[int, str] = {
+    0x00: "Success",
+    0x01: "Connection failure",
+    0x02: "Resource unavailable",
+    0x03: "Invalid parameter value",
+    0x04: "Path segment error (tag/object not found)",
+    0x05: "Path destination unknown",
+    0x06: "Partial transfer",
+    0x08: "Service not supported",
+    0x09: "Invalid attribute value",
+    0x0E: "Attribute not settable",
+    0x0F: "Privilege violation",
+    0x10: "Device state conflict",
+    0x13: "Not enough data",
+    0x14: "Attribute not supported",
+    0x15: "Too much data",
+    0x16: "Object does not exist",
+    0x1E: "Embedded service error",
+    0x26: "Path size invalid",
+}
+
+EIP_VENDORS: Dict[int, str] = {
+    1: "Rockwell Automation / Allen-Bradley",
+    2: "Namco Controls",
+    40: "WAGO",
+    44: "Festo",
+    47: "Omron",
+    48: "Turck",
+    50: "Schneider Electric",
+    90: "HMS Industrial Networks",
+    283: "Molex / SST",
+    315: "Keyence",
+    345: "Beckhoff",
+    555: "GBScanner Virtual PLC",
+    772: "Siemens",
+    999: "Delta Electronics",
+}
+
+EIP_DEVICE_TYPES: Dict[int, str] = {
+    0: "Generic Device",
+    2: "AC Drive",
+    7: "General Purpose Discrete I/O",
+    10: "Resolver",
+    12: "Communications Adapter",
+    14: "Programmable Logic Controller",
+    24: "Human-Machine Interface",
+    37: "Motion Drive",
+    43: "Generic Device (Keyable)",
+}
+
+
+def _eip_now_iso() -> str:
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _eip_now_hms() -> str:
+    return datetime.now().strftime("%H:%M:%S.%f")[:-3]
+
+
+# =============================================================================
+# EtherNet/IP Encapsulation & CIP Codec
+# =============================================================================
+
+
+def eip_build_encap_header(
+    command: int,
+    payload: bytes = b"",
+    session_handle: int = 0,
+    status: int = 0,
+    sender_context: bytes = b"GBSCAN01",
+    options: int = 0,
+) -> bytes:
+    ctx = (sender_context or b"\x00" * 8)[:8].ljust(8, b"\x00")
+    hdr = struct.pack("<HHII8sI", command & 0xFFFF, len(payload) & 0xFFFF, session_handle & 0xFFFFFFFF, status & 0xFFFFFFFF, ctx, options & 0xFFFFFFFF)
+    return hdr + payload
+
+
+def eip_parse_encap_header(data: bytes) -> Optional[Dict[str, Any]]:
+    if len(data) < 24:
+        return None
+    cmd, length, session, status, ctx, opts = struct.unpack("<HHII8sI", data[:24])
+    return {
+        "command": cmd,
+        "length": length,
+        "session_handle": session,
+        "status": status,
+        "sender_context": ctx,
+        "options": opts,
+        "payload": data[24 : 24 + length],
+    }
+
+
+def eip_build_list_identity_request() -> bytes:
+    return eip_build_encap_header(EIP_CMD_LIST_IDENTITY, b"")
+
+
+def eip_build_list_identity_response(
+    ip: str,
+    port: int = EIP_DEFAULT_PORT,
+    vendor_id: int = 555,
+    device_type: int = 14,
+    product_code: int = 1001,
+    rev_major: int = 1,
+    rev_minor: int = 5,
+    status: int = 0x0030,
+    serial: int = 0x47425301,
+    product_name: str = "GBScanner-EIP-Sim",
+    state: int = 0x03,
+) -> bytes:
+    """Build EtherNet/IP ListIdentity response frame (CPF Item 0x000C)."""
+    try:
+        ip_bytes = socket.inet_aton(ip if ip and ip != "0.0.0.0" else "127.0.0.1")
+    except OSError:
+        ip_bytes = socket.inet_aton("127.0.0.1")
+    sockaddr = struct.pack("!HH", socket.AF_INET, port & 0xFFFF) + ip_bytes + (b"\x00" * 8)
+    name_b = product_name.encode("utf-8", errors="replace")[:255]
+    item_data = (
+        struct.pack("<H", 1)  # Encapsulation Protocol Version = 1
+        + sockaddr
+        + struct.pack("<HHHBBHI", vendor_id & 0xFFFF, device_type & 0xFFFF, product_code & 0xFFFF, rev_major & 0xFF, rev_minor & 0xFF, status & 0xFFFF, serial & 0xFFFFFFFF)
+        + bytes([len(name_b)])
+        + name_b
+        + bytes([state & 0xFF])
+    )
+    cpf = struct.pack("<HHH", 1, 0x000C, len(item_data)) + item_data
+    return eip_build_encap_header(EIP_CMD_LIST_IDENTITY, cpf)
+
+
+def eip_parse_list_identity_response(data: bytes, fallback_ip: str = "", fallback_port: int = EIP_DEFAULT_PORT) -> Optional[EipDeviceEntry]:
+    hdr = eip_parse_encap_header(data)
+    if not hdr or hdr["command"] != EIP_CMD_LIST_IDENTITY or hdr["status"] != 0:
+        return None
+    payload = hdr["payload"]
+    if len(payload) < 6:
+        return None
+    item_count = struct.unpack("<H", payload[0:2])[0]
+    off = 2
+    for _ in range(item_count):
+        if off + 4 > len(payload):
+            break
+        type_id, item_len = struct.unpack("<HH", payload[off : off + 4])
+        off += 4
+        item = payload[off : off + item_len]
+        off += item_len
+        if type_id == 0x000C and len(item) >= 34:
+            # 2B encap_ver + 16B sockaddr + 14B identity fields + 1B name_len + name + 1B state
+            sock_port = struct.unpack("!H", item[4:6])[0]
+            try:
+                sock_ip = socket.inet_ntoa(item[6:10])
+            except Exception:
+                sock_ip = fallback_ip
+            vendor_id, dev_type, prod_code, rev_maj, rev_min, status, serial = struct.unpack("<HHHBBHI", item[18:32])
+            name_len = item[32]
+            name_end = min(len(item), 33 + name_len)
+            prod_name = item[33:name_end].decode("utf-8", errors="replace").strip("\x00 ")
+            state = item[name_end] if name_end < len(item) else 0
+            ip_final = fallback_ip or sock_ip
+            port_final = fallback_port or sock_port or EIP_DEFAULT_PORT
+            return EipDeviceEntry(
+                ip=ip_final,
+                port=port_final,
+                vendor_id=vendor_id,
+                vendor_name=EIP_VENDORS.get(vendor_id, f"Vendor-{vendor_id}"),
+                device_type=dev_type,
+                device_type_name=EIP_DEVICE_TYPES.get(dev_type, f"Type-{dev_type}"),
+                product_code=prod_code,
+                revision=f"{rev_maj}.{rev_min}",
+                status=status,
+                serial_hex=f"0x{serial:08X}",
+                product_name=prod_name,
+                state=state,
+            )
+    return None
+
+
+def eip_encode_logical_path(class_id: int, instance_id: int, attribute_id: Optional[int] = None) -> bytes:
+    """Encode CIP Logical EPATH (Class / Instance / optional Attribute)."""
+    out = bytearray()
+    if class_id <= 0xFF:
+        out += bytes([0x20, class_id])
+    else:
+        out += struct.pack("<BBH", 0x21, 0x00, class_id & 0xFFFF)
+    if instance_id <= 0xFF:
+        out += bytes([0x24, instance_id])
+    else:
+        out += struct.pack("<BBH", 0x25, 0x00, instance_id & 0xFFFF)
+    if attribute_id is not None:
+        if attribute_id <= 0xFF:
+            out += bytes([0x30, attribute_id])
+        else:
+            out += struct.pack("<BBH", 0x31, 0x00, attribute_id & 0xFFFF)
+    return bytes(out)
+
+
+def eip_decode_logical_path(path: bytes) -> Tuple[Optional[int], Optional[int], Optional[int]]:
+    """Decode CIP Logical EPATH -> (class_id, instance_id, attribute_id)."""
+    cls_id = None
+    inst_id = None
+    attr_id = None
+    off = 0
+    while off < len(path):
+        seg = path[off]
+        off += 1
+        if seg == 0x20 and off < len(path):
+            cls_id = path[off]
+            off += 1
+        elif seg == 0x21 and off + 3 <= len(path):
+            cls_id = struct.unpack("<H", path[off + 1 : off + 3])[0]
+            off += 3
+        elif seg == 0x24 and off < len(path):
+            inst_id = path[off]
+            off += 1
+        elif seg == 0x25 and off + 3 <= len(path):
+            inst_id = struct.unpack("<H", path[off + 1 : off + 3])[0]
+            off += 3
+        elif seg == 0x30 and off < len(path):
+            attr_id = path[off]
+            off += 1
+        elif seg == 0x31 and off + 3 <= len(path):
+            attr_id = struct.unpack("<H", path[off + 1 : off + 3])[0]
+            off += 3
+        else:
+            break
+    return cls_id, inst_id, attr_id
+
+
+def eip_encode_symbolic_path(tag_name: str) -> bytes:
+    """Encode Logix ANSI Extended Symbolic EPATH (supports dots & [index])."""
+    out = bytearray()
+    for part in (tag_name or "").strip().split("."):
+        token = part.strip()
+        if not token:
+            continue
+        m = re.match(r"^([^\[\]]+)(?:\[(\d+)\])?$", token)
+        if not m:
+            sym = token
+            idx_str = None
+        else:
+            sym = m.group(1)
+            idx_str = m.group(2)
+        sym_b = sym.encode("ascii", errors="replace")
+        out += bytes([0x91, len(sym_b)]) + sym_b
+        if len(sym_b) % 2 == 1:
+            out.append(0x00)
+        if idx_str is not None:
+            idx = int(idx_str)
+            if idx <= 0xFF:
+                out += bytes([0x28, idx])
+            else:
+                out += struct.pack("<BBH", 0x29, 0x00, idx & 0xFFFF)
+    return bytes(out)
+
+
+def eip_decode_symbolic_path(path: bytes) -> str:
+    """Decode CIP ANSI Extended Symbolic EPATH back into dotted tag name."""
+    parts: List[str] = []
+    off = 0
+    while off < len(path):
+        seg = path[off]
+        off += 1
+        if seg == 0x91 and off < len(path):
+            slen = path[off]
+            off += 1
+            sym = path[off : off + slen].decode("ascii", errors="replace")
+            off += slen + (slen % 2)
+            parts.append(sym)
+        elif seg == 0x28 and off < len(path):
+            idx = path[off]
+            off += 1
+            if parts:
+                parts[-1] = f"{parts[-1]}[{idx}]"
+        elif seg == 0x29 and off + 3 <= len(path):
+            idx = struct.unpack("<H", path[off + 1 : off + 3])[0]
+            off += 3
+            if parts:
+                parts[-1] = f"{parts[-1]}[{idx}]"
+        else:
+            break
+    return ".".join(parts)
+
+
+def eip_encode_cip_value(value: Any, dtype_name: str = "REAL") -> Tuple[int, bytes]:
+    """Encode Python value into (cip_type_code, raw_bytes)."""
+    dt = (dtype_name or "REAL").strip().upper()
+    code = CIP_TYPE_CODES.get(dt, CIP_TYPE_CODES["REAL"])
+    if dt == "BOOL":
+        b = bool(value) if not isinstance(value, str) else value.strip().lower() in ("1", "true", "on", "yes")
+        return code, bytes([1 if b else 0])
+    if dt == "SINT":
+        return code, struct.pack("<b", int(float(value)))
+    if dt == "INT":
+        return code, struct.pack("<h", int(float(value)))
+    if dt == "DINT":
+        return code, struct.pack("<i", int(float(value)))
+    if dt == "LINT":
+        return code, struct.pack("<q", int(float(value)))
+    if dt == "USINT":
+        return code, struct.pack("<B", int(float(value)) & 0xFF)
+    if dt == "UINT":
+        return code, struct.pack("<H", int(float(value)) & 0xFFFF)
+    if dt == "UDINT":
+        return code, struct.pack("<I", int(float(value)) & 0xFFFFFFFF)
+    if dt == "LREAL":
+        return code, struct.pack("<d", float(value))
+    if dt == "STRING":
+        raw = str(value).encode("utf-8", errors="replace")[:250]
+        return code, struct.pack("<H", len(raw)) + raw
+    return CIP_TYPE_CODES["REAL"], struct.pack("<f", float(value))
+
+
+def eip_decode_cip_value(dtype_code: int, raw: bytes) -> Tuple[str, Any]:
+    """Decode CIP type code + raw bytes into (type_name, python_value)."""
+    dt = CIP_TYPE_NAMES.get(dtype_code, f"0x{dtype_code:04X}")
+    if dtype_code == 0x00C1 and len(raw) >= 1:
+        return dt, 1 if raw[0] else 0
+    if dtype_code == 0x00C2 and len(raw) >= 1:
+        return dt, struct.unpack("<b", raw[:1])[0]
+    if dtype_code == 0x00C3 and len(raw) >= 2:
+        return dt, struct.unpack("<h", raw[:2])[0]
+    if dtype_code == 0x00C4 and len(raw) >= 4:
+        return dt, struct.unpack("<i", raw[:4])[0]
+    if dtype_code == 0x00C5 and len(raw) >= 8:
+        return dt, struct.unpack("<q", raw[:8])[0]
+    if dtype_code == 0x00C6 and len(raw) >= 1:
+        return dt, struct.unpack("<B", raw[:1])[0]
+    if dtype_code == 0x00C7 and len(raw) >= 2:
+        return dt, struct.unpack("<H", raw[:2])[0]
+    if dtype_code == 0x00C8 and len(raw) >= 4:
+        return dt, struct.unpack("<I", raw[:4])[0]
+    if dtype_code == 0x00CA and len(raw) >= 4:
+        return dt, round(struct.unpack("<f", raw[:4])[0], 4)
+    if dtype_code == 0x00CB and len(raw) >= 8:
+        return dt, round(struct.unpack("<d", raw[:8])[0], 6)
+    if dtype_code == 0x00DA and len(raw) >= 2:
+        slen = struct.unpack("<H", raw[:2])[0]
+        return dt, raw[2 : 2 + slen].decode("utf-8", errors="replace")
+    return dt, raw.hex()
+
+
+def _eip_wrap_unconnected_send(embedded_cip: bytes, slot: int = 0) -> bytes:
+    """Wrap CIP request in Connection Manager UnconnectedSend (0x52) to backplane slot."""
+    cm_path = eip_encode_logical_path(0x06, 0x01)
+    route = bytes([0x01, int(slot) & 0xFF])  # Port 1 (Backplane), Slot N
+    body = bytearray([CIP_SVC_UNCONNECTED_SEND, len(cm_path) // 2]) + cm_path
+    body += bytes([0x0A, 0x05])  # priority/tick, timeout_ticks
+    body += struct.pack("<H", len(embedded_cip))
+    body += embedded_cip
+    if len(embedded_cip) % 2 == 1:
+        body.append(0x00)
+    body += bytes([len(route) // 2, 0x00]) + route
+    return bytes(body)
+
+
+def _eip_wrap_send_rr_data(session_handle: int, cip_msg: bytes, timeout_sec: int = 5) -> bytes:
+    cpf = (
+        struct.pack("<IH", 0, max(1, int(timeout_sec)))  # interface_handle=0, timeout
+        + struct.pack("<H", 2)  # item_count=2
+        + struct.pack("<HH", 0x0000, 0)  # Null Address Item
+        + struct.pack("<HH", 0x00B2, len(cip_msg))  # Unconnected Data Item
+        + cip_msg
+    )
+    return eip_build_encap_header(EIP_CMD_SEND_RR_DATA, cpf, session_handle=session_handle)
+
+
+def _eip_extract_cip_from_send_rr_data(payload: bytes) -> Optional[bytes]:
+    if len(payload) < 8:
+        return None
+    item_count = struct.unpack("<H", payload[6:8])[0]
+    off = 8
+    for _ in range(item_count):
+        if off + 4 > len(payload):
+            break
+        type_id, item_len = struct.unpack("<HH", payload[off : off + 4])
+        off += 4
+        item = payload[off : off + item_len]
+        off += item_len
+        if type_id == 0x00B2:
+            return item
+    return None
+
+
+def _eip_recv_exact(sock: socket.socket, n: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise EOFError("EtherNet/IP TCP connection closed")
+        buf += chunk
+    return bytes(buf)
+
+
+def _eip_recv_encap_packet(sock: socket.socket) -> Dict[str, Any]:
+    hdr_raw = _eip_recv_exact(sock, 24)
+    cmd, length, session, status, ctx, opts = struct.unpack("<HHII8sI", hdr_raw)
+    payload = _eip_recv_exact(sock, length) if length > 0 else b""
+    return {
+        "command": cmd,
+        "length": length,
+        "session_handle": session,
+        "status": status,
+        "sender_context": ctx,
+        "options": opts,
+        "payload": payload,
+    }
+
+
+def parse_eip_cip_ref(spec: str) -> Tuple[int, int, int]:
+    """Parse 'class/instance/attribute' (decimal or 0x hex), e.g. '4/100/3' or '0x01/1/7'."""
+    parts = [p.strip() for p in (spec or "").replace(":", "/").split("/") if p.strip()]
+    if len(parts) != 3:
+        raise ValueError(f"Invalid CIP path '{spec}' (expected class/instance/attribute, e.g. 4/100/3)")
+    return int(parts[0], 0), int(parts[1], 0), int(parts[2], 0)
+
+
+# =============================================================================
+# EtherNet/IP Discovery & Explicit CIP/Tag Client
+# =============================================================================
+
+
+def discover_eip_devices(
+    target: str = "255.255.255.255",
+    port: int = EIP_DEFAULT_PORT,
+    timeout_sec: float = 2.0,
+    stop_event: Optional[threading.Event] = None,
+    on_device: Optional[Callable[[EipDeviceEntry], None]] = None,
+) -> EipScanResult:
+    """Discover EtherNet/IP devices via UDP ListIdentity (broadcast or unicast IP/CIDR)."""
+    t0 = time.perf_counter()
+    raw_target = (target or "255.255.255.255").strip()
+    is_broadcast = raw_target.lower() in ("broadcast", "255.255.255.255", "*") or raw_target.endswith(".255")
+
+    result = EipScanResult(
+        target=raw_target,
+        port=int(port),
+        scanned_at=_eip_now_iso(),
+    )
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    seen: Dict[Tuple[str, int, str], EipDeviceEntry] = {}
+    req = eip_build_list_identity_request()
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if is_broadcast:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            dest = "255.255.255.255" if raw_target.lower() in ("broadcast", "*") else raw_target
+            sock.sendto(req, (dest, int(port)))
+        else:
+            targets = parse_target_spec(raw_target, max_hosts=256)
+            for ip in targets:
+                if stop_event and stop_event.is_set():
+                    break
+                try:
+                    sock.sendto(req, (ip, int(port)))
+                except Exception:
+                    pass
+
+        deadline = time.monotonic() + max(0.3, float(timeout_sec))
+        while True:
+            if stop_event and stop_event.is_set():
+                break
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                break
+            sock.settimeout(min(0.25, rem))
+            try:
+                data, addr = sock.recvfrom(4096)
+            except socket.timeout:
+                continue
+            except Exception:
+                break
+            entry = eip_parse_list_identity_response(data, fallback_ip=addr[0], fallback_port=addr[1])
+            if not entry:
+                continue
+            entry.rtt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            key = (entry.ip, entry.port, entry.serial_hex)
+            if key in seen:
+                continue
+            seen[key] = entry
+            result.devices.append(entry)
+            if on_device:
+                try:
+                    on_device(entry)
+                except Exception:
+                    pass
+    finally:
+        try:
+            sock.close()
+        except Exception:
+            pass
+
+    result.devices.sort(key=lambda d: (d.ip, d.port))
+    result.elapsed_sec = round(time.perf_counter() - t0, 3)
+    return result
+
+
+class EipClient:
+    """Explicit EtherNet/IP TCP client (RegisterSession + CIP Get/SetAttributeSingle + Logix Read/WriteTag)."""
+
+    def __init__(
+        self,
+        ip: str,
+        port: int = EIP_DEFAULT_PORT,
+        timeout_sec: float = 2.0,
+        slot: Optional[int] = None,
+    ) -> None:
+        self.ip = ip
+        self.port = int(port)
+        self.timeout_sec = max(0.2, float(timeout_sec))
+        self.slot = slot
+        self._sock: Optional[socket.socket] = None
+        self.session_handle: int = 0
+
+    def connect(self) -> None:
+        self.close()
+        sock = socket.create_connection((self.ip, self.port), timeout=self.timeout_sec)
+        sock.settimeout(self.timeout_sec)
+        self._sock = sock
+        # RegisterSession (protocol version 1, options flags 0)
+        reg = eip_build_encap_header(EIP_CMD_REGISTER_SESSION, struct.pack("<HH", 1, 0))
+        sock.sendall(reg)
+        resp = _eip_recv_encap_packet(sock)
+        if resp["command"] != EIP_CMD_REGISTER_SESSION or resp["status"] != 0:
+            self.close()
+            raise RuntimeError(f"RegisterSession failed (status=0x{resp['status']:08X})")
+        self.session_handle = resp["session_handle"]
+
+    def close(self) -> None:
+        if self._sock:
+            try:
+                if self.session_handle:
+                    unreg = eip_build_encap_header(EIP_CMD_UNREGISTER_SESSION, b"", session_handle=self.session_handle)
+                    self._sock.sendall(unreg)
+            except Exception:
+                pass
+            try:
+                self._sock.close()
+            except Exception:
+                pass
+            self._sock = None
+        self.session_handle = 0
+
+    def __enter__(self) -> "EipClient":
+        self.connect()
+        return self
+
+    def __exit__(self, *_: Any) -> None:
+        self.close()
+
+    def _send_cip(self, cip_msg: bytes, use_slot: bool = False) -> Tuple[bool, bytes, Optional[str]]:
+        if not self._sock or not self.session_handle:
+            self.connect()
+        assert self._sock is not None
+        wire_cip = _eip_wrap_unconnected_send(cip_msg, self.slot) if (use_slot and self.slot is not None) else cip_msg
+        pkt = _eip_wrap_send_rr_data(self.session_handle, wire_cip, timeout_sec=max(2, int(self.timeout_sec)))
+        self._sock.sendall(pkt)
+        resp = _eip_recv_encap_packet(self._sock)
+        if resp["status"] != 0:
+            return False, b"", f"Encap status error 0x{resp['status']:08X}"
+        cip_reply = _eip_extract_cip_from_send_rr_data(resp["payload"])
+        if not cip_reply or len(cip_reply) < 4:
+            return False, b"", "Empty or truncated CIP reply"
+        gen_status = cip_reply[2]
+        ext_words = cip_reply[3]
+        data_off = 4 + ext_words * 2
+        if gen_status != 0:
+            name = CIP_STATUS_NAMES.get(gen_status, f"0x{gen_status:02X}")
+            return False, b"", f"CIP status 0x{gen_status:02X}: {name}"
+        return True, cip_reply[data_off:], None
+
+    def get_attribute_single(self, class_id: int, instance_id: int, attribute_id: int) -> Tuple[bool, bytes, Optional[str]]:
+        epath = eip_encode_logical_path(class_id, instance_id, attribute_id)
+        cip = bytes([CIP_SVC_GET_ATTR_SINGLE, len(epath) // 2]) + epath
+        return self._send_cip(cip, use_slot=False)
+
+    def set_attribute_single(self, class_id: int, instance_id: int, attribute_id: int, data: bytes) -> Tuple[bool, Optional[str]]:
+        epath = eip_encode_logical_path(class_id, instance_id, attribute_id)
+        cip = bytes([CIP_SVC_SET_ATTR_SINGLE, len(epath) // 2]) + epath + data
+        ok, _, err = self._send_cip(cip, use_slot=False)
+        return ok, err
+
+    def read_tag(self, tag_name: str, element_count: int = 1) -> Tuple[bool, Any, str, bytes, Optional[str]]:
+        """Read a symbolic Logix tag -> (ok, value, type_name, raw_bytes, error)."""
+        epath = eip_encode_symbolic_path(tag_name)
+        cip = bytes([CIP_SVC_READ_TAG, len(epath) // 2]) + epath + struct.pack("<H", max(1, int(element_count)))
+        ok, data, err = self._send_cip(cip, use_slot=True)
+        if not ok:
+            return False, None, "", b"", err
+        if len(data) < 2:
+            return False, None, "", data, "Truncated ReadTag payload"
+        dtype_code = struct.unpack("<H", data[:2])[0]
+        raw_val = data[2:]
+        tname, val = eip_decode_cip_value(dtype_code, raw_val)
+        return True, val, tname, raw_val, None
+
+    def write_tag(self, tag_name: str, value: Any, dtype_name: str = "REAL") -> Tuple[bool, Optional[str]]:
+        """Write a symbolic Logix tag."""
+        epath = eip_encode_symbolic_path(tag_name)
+        dtype_code, raw_val = eip_encode_cip_value(value, dtype_name)
+        cip = (
+            bytes([CIP_SVC_WRITE_TAG, len(epath) // 2])
+            + epath
+            + struct.pack("<HH", dtype_code, 1)
+            + raw_val
+        )
+        ok, _, err = self._send_cip(cip, use_slot=True)
+        return ok, err
+
+
+def poll_eip_targets(
+    ip: str,
+    target_spec: str,
+    mode: str = "tag",
+    port: int = EIP_DEFAULT_PORT,
+    interval_sec: float = 1.0,
+    count: int = 0,
+    timeout_sec: float = 2.0,
+    slot: Optional[int] = None,
+    stop_event: Optional[threading.Event] = None,
+    on_sample: Optional[Callable[[EipPollSample], None]] = None,
+) -> EipPollResult:
+    """Poll EtherNet/IP symbolic tags (mode='tag') or CIP class/inst/attr (mode='cip')."""
+    mode_norm = "cip" if (mode or "tag").strip().lower() == "cip" else "tag"
+    items = [tok.strip() for tok in (target_spec or "").replace(";", ",").split(",") if tok.strip()]
+    if not items:
+        raise ValueError("No EtherNet/IP tags or CIP paths specified")
+    parsed_cip: List[Tuple[str, int, int, int]] = []
+    if mode_norm == "cip":
+        for tok in items:
+            c, i, a = parse_eip_cip_ref(tok)
+            parsed_cip.append((f"{c}/{i}/{a}", c, i, a))
+
+    res = EipPollResult(
+        ip=ip,
+        port=int(port),
+        mode=mode_norm,
+        target_spec=target_spec,
+        count=int(count),
+        interval_sec=float(interval_sec),
+    )
+
+    client = EipClient(ip, port=int(port), timeout_sec=timeout_sec, slot=slot)
+    seq = 0
+    try:
+        while True:
+            if stop_event and stop_event.is_set():
+                break
+            if count > 0 and seq >= count:
+                break
+            seq += 1
+            t0 = time.perf_counter()
+            values: Dict[str, Any] = {}
+            raw_hex: Dict[str, str] = {}
+            errors: List[str] = []
+            try:
+                if not client.session_handle:
+                    client.connect()
+                if mode_norm == "tag":
+                    for tag in items:
+                        if stop_event and stop_event.is_set():
+                            break
+                        ok, val, _tname, raw_b, err = client.read_tag(tag)
+                        if ok:
+                            values[tag] = val
+                            raw_hex[tag] = raw_b.hex()
+                        else:
+                            errors.append(f"{tag}: {err or 'err'}")
+                else:
+                    for label, c, i, a in parsed_cip:
+                        if stop_event and stop_event.is_set():
+                            break
+                        ok, raw_b, err = client.get_attribute_single(c, i, a)
+                        if ok:
+                            raw_hex[label] = raw_b.hex()
+                            # Decode common sizes (1/2/4 bytes) cleanly, else hex/text
+                            if len(raw_b) == 4:
+                                values[label] = round(struct.unpack("<f", raw_b)[0], 4) if c == 4 else struct.unpack("<I", raw_b)[0]
+                            elif len(raw_b) == 2:
+                                values[label] = struct.unpack("<H", raw_b)[0]
+                            elif len(raw_b) == 1:
+                                values[label] = raw_b[0]
+                            elif len(raw_b) >= 8 and c == 4:
+                                # Assembly object: expose first 4-byte float/int or words
+                                values[label] = round(struct.unpack("<f", raw_b[:4])[0], 4)
+                            else:
+                                values[label] = raw_b.hex()
+                        else:
+                            errors.append(f"{label}: {err or 'err'}")
+            except Exception as exc:
+                errors.append(str(exc))
+                client.close()
+
+            rtt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            sample = EipPollSample(
+                seq=seq,
+                timestamp=_eip_now_hms(),
+                ok=len(values) > 0 and len(errors) == 0,
+                rtt_ms=rtt_ms,
+                values=values,
+                raw_hex=raw_hex,
+                error="; ".join(errors) if errors else None,
+            )
+            res.samples.append(sample)
+            if on_sample:
+                try:
+                    on_sample(sample)
+                except Exception:
+                    pass
+            if count > 0 and seq >= count:
+                break
+            wait_rem = max(0.05, float(interval_sec) - (time.perf_counter() - t0))
+            if stop_event:
+                if stop_event.wait(wait_rem):
+                    break
+            else:
+                time.sleep(wait_rem)
+    finally:
+        client.close()
+    return res
+
+
+# =============================================================================
+# Pure-Python EtherNet/IP Device Simulator (UDP ListIdentity + TCP CIP/Tag)
+# =============================================================================
+
+
+class EipSimDevice:
+    """Dual UDP+TCP EtherNet/IP virtual PLC answering ListIdentity, CIP Identity/Assembly & Logix Tags."""
+
+    def __init__(
+        self,
+        bind_host: str = "0.0.0.0",
+        port: int = EIP_DEFAULT_PORT,
+        product_name: str = "GBScanner-EIP-Sim",
+        pattern: str = "sine",
+        update_interval_sec: float = 0.8,
+        on_log: Optional[Callable[[Dict[str, Any]], None]] = None,
+    ) -> None:
+        self.bind_host = bind_host
+        self.port = int(port)
+        self.bound_port = int(port)
+        self.product_name = product_name
+        self.pattern = pattern if pattern in EIP_SIM_PATTERNS else "sine"
+        self.update_interval_sec = max(0.2, float(update_interval_sec))
+        self.on_log = on_log
+
+        self._lock = threading.RLock()
+        self._stop_event = threading.Event()
+        self._tcp_sock: Optional[socket.socket] = None
+        self._udp_sock: Optional[socket.socket] = None
+        self._tcp_thread: Optional[threading.Thread] = None
+        self._udp_thread: Optional[threading.Thread] = None
+        self._gen_thread: Optional[threading.Thread] = None
+        self._running = False
+        self._started_at: Optional[str] = None
+        self._tick = 0
+        self._next_session = 0x10000001
+        self._req_count = 0
+        self._list_id_count = 0
+        self._read_count = 0
+        self._write_count = 0
+        self._active_sessions = 0
+        self._logs: List[Dict[str, Any]] = []
+
+        # Simulated Logix symbolic tags
+        self._tags: Dict[str, Dict[str, Any]] = {
+            "Temp_C": {"type": "REAL", "value": 42.5, "base": 42.5, "amp": 8.0, "writable": True, "manual": False},
+            "Pressure_Bar": {"type": "REAL", "value": 6.2, "base": 6.2, "amp": 1.8, "writable": True, "manual": False},
+            "Speed_RPM": {"type": "REAL", "value": 1450.0, "base": 1450.0, "amp": 220.0, "writable": True, "manual": False},
+            "Counter": {"type": "DINT", "value": 100, "base": 100, "amp": 50, "writable": True, "manual": False},
+            "Setpoint": {"type": "REAL", "value": 50.0, "base": 50.0, "amp": 0.0, "writable": True, "manual": True},
+            "Run_Cmd": {"type": "BOOL", "value": 1, "base": 1, "amp": 0, "writable": True, "manual": True},
+            "Fault_Code": {"type": "INT", "value": 0, "base": 0, "amp": 0, "writable": True, "manual": True},
+        }
+        # CIP Assembly Object (Class 0x04) Instance 100 (Input 16B) & Instance 150 (Output 16B)
+        self._asm_output = bytearray(struct.pack("<ffff", 50.0, 1.0, 0.0, 0.0))
+
+    @property
+    def is_running(self) -> bool:
+        return self._running
+
+    def set_pattern(self, pattern: str) -> None:
+        if pattern in EIP_SIM_PATTERNS:
+            with self._lock:
+                self.pattern = pattern
+
+    def set_tag_value(self, tag_name: str, value: Any, dtype: Optional[str] = None) -> bool:
+        with self._lock:
+            entry = self._tags.get(tag_name)
+            if not entry:
+                dt = (dtype or "REAL").strip().upper()
+                if dt not in CIP_TYPE_CODES:
+                    dt = "REAL"
+                entry = {"type": dt, "value": 0, "base": 0, "amp": 0.0, "writable": True, "manual": True}
+                self._tags[tag_name] = entry
+            dt = entry["type"]
+            if dt == "BOOL":
+                val: Any = 1 if (value in (1, True, "1", "true", "True", "on", "ON")) else 0
+            elif dt in ("SINT", "INT", "DINT", "LINT", "USINT", "UINT", "UDINT"):
+                val = int(float(value))
+            elif dt == "STRING":
+                val = str(value)
+            else:
+                val = round(float(value), 3)
+            entry["value"] = val
+            entry["base"] = val
+            entry["manual"] = True
+            return True
+
+    def get_tags_snapshot(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            return [
+                {
+                    "name": k,
+                    "type": v["type"],
+                    "value": v["value"],
+                    "writable": bool(v.get("writable", True)),
+                }
+                for k, v in self._tags.items()
+            ]
+
+    def get_numeric_snapshot(self) -> Dict[str, float]:
+        with self._lock:
+            out: Dict[str, float] = {}
+            for k, v in self._tags.items():
+                if isinstance(v["value"], (int, float)):
+                    out[k] = float(v["value"])
+            return out
+
+    def get_stats(self) -> Dict[str, Any]:
+        with self._lock:
+            return {
+                "running": self._running,
+                "bind_host": self.bind_host,
+                "port": self.bound_port,
+                "product_name": self.product_name,
+                "pattern": self.pattern,
+                "sessions": self._active_sessions,
+                "requests": self._req_count,
+                "list_identity": self._list_id_count,
+                "reads": self._read_count,
+                "writes": self._write_count,
+                "started_at": self._started_at,
+                "tags": self.get_tags_snapshot(),
+            }
+
+    def get_recent_logs(self, limit: int = 80) -> List[Dict[str, Any]]:
+        with self._lock:
+            return list(self._logs[-limit:])
+
+    def _append_log(self, peer: str, service: str, detail: str, ok: bool = True) -> None:
+        entry = {
+            "seq": self._req_count,
+            "timestamp": _eip_now_hms(),
+            "peer": peer,
+            "service": service,
+            "detail": detail,
+            "ok": ok,
+        }
+        self._logs.append(entry)
+        if len(self._logs) > 300:
+            self._logs = self._logs[-300:]
+        if self.on_log:
+            try:
+                self.on_log(entry)
+            except Exception:
+                pass
+
+    def start(self) -> None:
+        if self._running:
+            return
+        self._stop_event.clear()
+
+        tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        tcp.bind((self.bind_host, self.port))
+        tcp.listen(16)
+        tcp.settimeout(0.3)
+        self.bound_port = int(tcp.getsockname()[1])
+        self._tcp_sock = tcp
+
+        udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        udp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            udp.bind((self.bind_host, self.bound_port))
+            udp.settimeout(0.3)
+            self._udp_sock = udp
+        except OSError:
+            try:
+                udp.close()
+            except Exception:
+                pass
+            self._udp_sock = None
+
+        self._running = True
+        self._started_at = _eip_now_iso()
+        self._tcp_thread = threading.Thread(target=self._tcp_accept_loop, name="gb-eip-sim-tcp", daemon=True)
+        self._tcp_thread.start()
+        if self._udp_sock is not None:
+            self._udp_thread = threading.Thread(target=self._udp_loop, name="gb-eip-sim-udp", daemon=True)
+            self._udp_thread.start()
+        self._gen_thread = threading.Thread(target=self._gen_loop, name="gb-eip-sim-gen", daemon=True)
+        self._gen_thread.start()
+
+    def stop(self) -> None:
+        self._running = False
+        self._stop_event.set()
+        for s in (self._tcp_sock, self._udp_sock):
+            if s:
+                try:
+                    s.close()
+                except Exception:
+                    pass
+        self._tcp_sock = None
+        self._udp_sock = None
+        for t in (self._tcp_thread, self._udp_thread, self._gen_thread):
+            if t and t.is_alive():
+                t.join(timeout=1.0)
+
+    def _gen_loop(self) -> None:
+        while not self._stop_event.is_set():
+            with self._lock:
+                self._tick += 1
+                pat = self.pattern
+                if pat != "static":
+                    for idx, (_name, tag) in enumerate(self._tags.items()):
+                        if tag.get("manual") or tag.get("amp", 0) <= 0:
+                            continue
+                        base = float(tag["base"])
+                        amp = float(tag["amp"])
+                        if pat == "sine":
+                            val = base + amp * math.sin((self._tick * 0.28) + idx * 0.8)
+                        elif pat == "increment":
+                            val = base + ((self._tick * (amp * 0.1)) % (amp * 2.0)) - amp
+                        else:
+                            val = base + random.uniform(-amp, amp)
+                        tag["value"] = int(round(val)) if tag["type"] in ("DINT", "INT", "UINT", "UDINT") else round(val, 2)
+            self._stop_event.wait(self.update_interval_sec)
+
+    def _udp_loop(self) -> None:
+        while not self._stop_event.is_set() and self._udp_sock is not None:
+            try:
+                data, addr = self._udp_sock.recvfrom(4096)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            hdr = eip_parse_encap_header(data)
+            if hdr and hdr["command"] == EIP_CMD_LIST_IDENTITY:
+                with self._lock:
+                    self._req_count += 1
+                    self._list_id_count += 1
+                    self._append_log(f"{addr[0]}:{addr[1]}", "ListIdentity", f"UDP reply ({self.product_name})")
+                reply = eip_build_list_identity_response(
+                    ip=self.bind_host,
+                    port=self.bound_port,
+                    product_name=self.product_name,
+                )
+                try:
+                    self._udp_sock.sendto(reply, addr)
+                except Exception:
+                    pass
+
+    def _tcp_accept_loop(self) -> None:
+        while not self._stop_event.is_set() and self._tcp_sock is not None:
+            try:
+                conn, addr = self._tcp_sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            t = threading.Thread(target=self._handle_tcp_client, args=(conn, addr), daemon=True)
+            t.start()
+
+    def _handle_tcp_client(self, conn: socket.socket, addr: Tuple[str, int]) -> None:
+        peer = f"{addr[0]}:{addr[1]}"
+        session_id = 0
+        with self._lock:
+            self._active_sessions += 1
+        try:
+            conn.settimeout(1.0)
+            while not self._stop_event.is_set():
+                try:
+                    pkt = _eip_recv_encap_packet(conn)
+                except socket.timeout:
+                    continue
+                except (EOFError, OSError):
+                    break
+
+                cmd = pkt["command"]
+                if cmd == EIP_CMD_LIST_IDENTITY:
+                    with self._lock:
+                        self._req_count += 1
+                        self._list_id_count += 1
+                        self._append_log(peer, "ListIdentity", f"TCP reply ({self.product_name})")
+                    conn.sendall(eip_build_list_identity_response(self.bind_host, self.bound_port, product_name=self.product_name))
+                elif cmd == EIP_CMD_REGISTER_SESSION:
+                    with self._lock:
+                        self._next_session += 1
+                        session_id = self._next_session
+                        self._req_count += 1
+                        self._append_log(peer, "RegisterSession", f"Session 0x{session_id:08X}")
+                    conn.sendall(eip_build_encap_header(EIP_CMD_REGISTER_SESSION, struct.pack("<HH", 1, 0), session_handle=session_id, sender_context=pkt["sender_context"]))
+                elif cmd == EIP_CMD_UNREGISTER_SESSION:
+                    with self._lock:
+                        self._req_count += 1
+                        self._append_log(peer, "UnRegisterSession", f"Session 0x{session_id:08X} closed")
+                    break
+                elif cmd == EIP_CMD_SEND_RR_DATA:
+                    cip_req = _eip_extract_cip_from_send_rr_data(pkt["payload"])
+                    if not cip_req:
+                        continue
+                    cip_reply = self._handle_cip(cip_req, peer)
+                    resp = _eip_wrap_send_rr_data(session_id or pkt["session_handle"], cip_reply, timeout_sec=0)
+                    conn.sendall(resp)
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            with self._lock:
+                self._active_sessions = max(0, self._active_sessions - 1)
+
+    def _handle_cip(self, cip: bytes, peer: str) -> bytes:
+        if len(cip) < 2:
+            return bytes([0x80, 0x00, 0x13, 0x00])
+        svc = cip[0]
+        path_words = cip[1]
+        path_end = 2 + path_words * 2
+        if path_end > len(cip):
+            return bytes([svc | 0x80, 0x00, 0x26, 0x00])
+
+        # Unwrap UnconnectedSend (0x52) transparently
+        if svc == CIP_SVC_UNCONNECTED_SEND and len(cip) >= path_end + 4:
+            emb_len = struct.unpack("<H", cip[path_end + 2 : path_end + 4])[0]
+            emb = cip[path_end + 4 : path_end + 4 + emb_len]
+            return self._handle_cip(emb, peer)
+
+        epath = cip[2:path_end]
+        body = cip[path_end:]
+
+        if svc == CIP_SVC_GET_ATTR_SINGLE:
+            return self._handle_get_attr(epath, peer)
+        if svc == CIP_SVC_SET_ATTR_SINGLE:
+            return self._handle_set_attr(epath, body, peer)
+        if svc == CIP_SVC_READ_TAG:
+            return self._handle_read_tag(epath, peer)
+        if svc == CIP_SVC_WRITE_TAG:
+            return self._handle_write_tag(epath, body, peer)
+        return bytes([svc | 0x80, 0x00, 0x08, 0x00])  # Service not supported
+
+    def _handle_get_attr(self, epath: bytes, peer: str) -> bytes:
+        cls_id, inst_id, attr_id = eip_decode_logical_path(epath)
+        with self._lock:
+            self._req_count += 1
+            self._read_count += 1
+            ref = f"{cls_id}/{inst_id}/{attr_id}"
+            # Identity Object (Class 0x01, Instance 1)
+            if cls_id == 1 and inst_id == 1:
+                if attr_id == 1:
+                    data = struct.pack("<H", 555)
+                elif attr_id == 2:
+                    data = struct.pack("<H", 14)
+                elif attr_id == 3:
+                    data = struct.pack("<H", 1001)
+                elif attr_id == 4:
+                    data = bytes([1, 5])
+                elif attr_id == 5:
+                    data = struct.pack("<H", 0x0030)
+                elif attr_id == 6:
+                    data = struct.pack("<I", 0x47425301)
+                elif attr_id == 7:
+                    nb = self.product_name.encode("utf-8", errors="replace")[:255]
+                    data = bytes([len(nb)]) + nb
+                else:
+                    self._append_log(peer, "GetAttr", f"{ref} -> unsupported", ok=False)
+                    return bytes([0x8E, 0x00, 0x14, 0x00])
+                self._append_log(peer, "GetAttr", f"{ref} OK ({len(data)}B)")
+                return bytes([0x8E, 0x00, 0x00, 0x00]) + data
+
+            # Assembly Object (Class 0x04)
+            if cls_id == 4 and attr_id == 3:
+                if inst_id == 100:
+                    data = struct.pack(
+                        "<fffi",
+                        float(self._tags["Temp_C"]["value"]),
+                        float(self._tags["Pressure_Bar"]["value"]),
+                        float(self._tags["Speed_RPM"]["value"]),
+                        int(self._tags["Counter"]["value"]),
+                    )
+                    self._append_log(peer, "GetAttr", f"Asm 4/100/3 OK ({len(data)}B)")
+                    return bytes([0x8E, 0x00, 0x00, 0x00]) + data
+                if inst_id == 150:
+                    data = bytes(self._asm_output)
+                    self._append_log(peer, "GetAttr", f"Asm 4/150/3 OK ({len(data)}B)")
+                    return bytes([0x8E, 0x00, 0x00, 0x00]) + data
+
+            self._append_log(peer, "GetAttr", f"{ref} -> not found", ok=False)
+            return bytes([0x8E, 0x00, 0x05, 0x00])
+
+    def _handle_set_attr(self, epath: bytes, body: bytes, peer: str) -> bytes:
+        cls_id, inst_id, attr_id = eip_decode_logical_path(epath)
+        with self._lock:
+            self._req_count += 1
+            self._write_count += 1
+            ref = f"{cls_id}/{inst_id}/{attr_id}"
+            if cls_id == 4 and inst_id == 150 and attr_id == 3:
+                self._asm_output = bytearray(body[:64])
+                self._append_log(peer, "SetAttr", f"Asm 4/150/3 updated ({len(body)}B)")
+                return bytes([0x90, 0x00, 0x00, 0x00])
+            self._append_log(peer, "SetAttr", f"{ref} -> not settable", ok=False)
+            return bytes([0x90, 0x00, 0x0E, 0x00])
+
+    def _handle_read_tag(self, epath: bytes, peer: str) -> bytes:
+        tag_name = eip_decode_symbolic_path(epath)
+        with self._lock:
+            self._req_count += 1
+            self._read_count += 1
+            entry = self._tags.get(tag_name)
+            if not entry:
+                self._append_log(peer, "ReadTag", f"{tag_name} -> not found", ok=False)
+                return bytes([0xCC, 0x00, 0x04, 0x00])
+            code, raw = eip_encode_cip_value(entry["value"], entry["type"])
+            self._append_log(peer, "ReadTag", f"{tag_name} = {entry['value']} ({entry['type']})")
+            return bytes([0xCC, 0x00, 0x00, 0x00]) + struct.pack("<H", code) + raw
+
+    def _handle_write_tag(self, epath: bytes, body: bytes, peer: str) -> bytes:
+        tag_name = eip_decode_symbolic_path(epath)
+        if len(body) < 4:
+            return bytes([0xCD, 0x00, 0x13, 0x00])
+        dtype_code, _elem_count = struct.unpack("<HH", body[:4])
+        raw_val = body[4:]
+        tname, val = eip_decode_cip_value(dtype_code, raw_val)
+        with self._lock:
+            self._req_count += 1
+            self._write_count += 1
+            entry = self._tags.get(tag_name)
+            if not entry:
+                self._append_log(peer, "WriteTag", f"{tag_name} -> not found", ok=False)
+                return bytes([0xCD, 0x00, 0x04, 0x00])
+            entry["value"] = val
+            entry["base"] = val
+            entry["manual"] = True
+            self._append_log(peer, "WriteTag", f"{tag_name} = {val} ({tname})")
+            return bytes([0xCD, 0x00, 0x00, 0x00])
+
+
+# =============================================================================
+# Exporters (JSON / CSV / Markdown)
+# =============================================================================
+
+
+def export_eip_scan_json(result: EipScanResult) -> str:
+    return json.dumps(result.to_dict(), indent=2, ensure_ascii=False)
+
+
+def export_eip_scan_csv(result: EipScanResult) -> str:
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["ip", "port", "product_name", "vendor_id", "vendor_name", "device_type", "device_type_name", "product_code", "revision", "serial_hex", "status", "rtt_ms"])
+    for d in result.devices:
+        w.writerow([d.ip, d.port, d.product_name, d.vendor_id, d.vendor_name, d.device_type, d.device_type_name, d.product_code, d.revision, d.serial_hex, f"0x{d.status:04X}", d.rtt_ms])
+    return buf.getvalue()
+
+
+def export_eip_scan_markdown(result: EipScanResult) -> str:
+    lines = [
+        f"# EtherNet/IP Discovery Report (`{result.target}:{result.port}`)",
+        "",
+        f"- Scanned at: `{result.scanned_at}`",
+        f"- Online devices: **{result.online_count}** (elapsed `{result.elapsed_sec}s`)",
+        "",
+        "| IP:Port | Product | Vendor | Type | Rev | Serial | RTT (ms) |",
+        "|---|---|---|---|---|---|---:|",
+    ]
+    for d in result.devices:
+        lines.append(
+            f"| {d.target} | {d.product_name or '-'} | {d.vendor_name} ({d.vendor_id}) | {d.device_type_name} | {d.revision} | `{d.serial_hex}` | {d.rtt_ms if d.rtt_ms is not None else '-'} |"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def export_eip_poll_json(result: EipPollResult) -> str:
+    return json.dumps(result.to_dict(), indent=2, ensure_ascii=False)
+
+
+def export_eip_poll_csv(result: EipPollResult) -> str:
+    buf = io.StringIO()
+    keys: List[str] = []
+    for s in result.samples:
+        for k in s.values.keys():
+            if k not in keys:
+                keys.append(k)
+    w = csv.writer(buf)
+    w.writerow(["seq", "timestamp", "ok", "rtt_ms"] + keys + ["error"])
+    for s in result.samples:
+        w.writerow([s.seq, s.timestamp, s.ok, s.rtt_ms] + [s.values.get(k, "") for k in keys] + [s.error or ""])
+    return buf.getvalue()
+
+
+def export_eip_poll_markdown(result: EipPollResult) -> str:
+    lines = [
+        f"# EtherNet/IP Poll Report (`{result.ip}:{result.port}` mode={result.mode})",
+        "",
+        f"- Targets: `{result.target_spec}`",
+        f"- Samples: **{len(result.samples)}** (OK: {result.success_count}, Err: {result.error_count})",
+        "",
+        "| # | Time | OK | RTT (ms) | Values |",
+        "|---:|---|---|---:|---|",
+    ]
+    for s in result.samples[-100:]:
+        vals = ", ".join(f"{k}={v}" for k, v in s.values.items()) if s.values else (s.error or "-")
+        lines.append(f"| {s.seq} | {s.timestamp} | {'OK' if s.ok else 'ERR'} | {s.rtt_ms if s.rtt_ms is not None else '-'} | {vals} |")
+    return "\n".join(lines) + "\n"
 
 # === trend.py ===
 """Zero-dependency live Braille/ASCII multi-series Trend engine & CSV recorder for GBScanner."""
@@ -11222,6 +14775,3420 @@ def export_markdown(nodes: List[HostNode], path: str, target_spec: str = "") -> 
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
 
+# === web_ui.py ===
+"""Self-contained modern HTML5/CSS3/JS Web UI SPA for GBScanner (zero external dependencies)."""
+
+
+WEB_UI_HTML = r"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>GBScanner — Network, Industrial &amp; Protocol Diagnostic Suite</title>
+<style>
+:root{
+  --bg:#070d19;--bg2:#0d1526;--card:#111c33;--card2:#162340;--border:#223252;
+  --text:#e6edf7;--muted:#8aa0c2;--accent:#38bdf8;--accent2:#818cf8;
+  --green:#34d399;--yellow:#fbbf24;--red:#f87171;--pink:#f472b6;
+  --radius:14px;--shadow:0 12px 32px rgba(0,0,0,.38);
+  --mono:'JetBrains Mono','Cascadia Code','Fira Code',ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --sans:'Inter',system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:radial-gradient(circle at 12% 0%,#122344 0%,#070d19 52%);color:var(--text);font-family:var(--sans);font-size:14px;overflow:hidden}
+.app{display:grid;grid-template-columns:248px 1fr;grid-template-rows:60px 1fr;height:100vh}
+/* Header */
+header{grid-column:1/3;display:flex;align-items:center;justify-content:space-between;padding:0 20px;background:rgba(13,21,38,.88);backdrop-filter:blur(14px);border-bottom:1px solid var(--border);z-index:20}
+.brand{display:flex;align-items:center;gap:12px}
+.logo{width:34px;height:34px;border-radius:10px;background:linear-gradient(135deg,#38bdf8,#6366f1);display:grid;place-items:center;font-weight:800;color:#051022;box-shadow:0 0 22px rgba(56,189,248,.35);font-size:15px}
+.brand h1{font-size:16px;font-weight:700;letter-spacing:.3px}
+.brand span{font-size:11px;color:var(--accent);background:rgba(56,189,248,.12);border:1px solid rgba(56,189,248,.3);padding:2px 8px;border-radius:999px;font-family:var(--mono)}
+.hdr-right{display:flex;align-items:center;gap:12px}
+.pill-status{display:flex;align-items:center;gap:6px;padding:5px 11px;border-radius:999px;background:rgba(17,28,51,.9);border:1px solid var(--border);font-size:12px;color:var(--muted);font-family:var(--mono)}
+.dot{width:8px;height:8px;border-radius:50%;background:#475569;display:inline-block}
+.dot.on{background:var(--green);box-shadow:0 0 10px var(--green)}
+.dot.rec{background:var(--red);box-shadow:0 0 10px var(--red);animation:pulse 1s infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+.lang-toggle{display:flex;background:#0a1222;border:1px solid var(--border);border-radius:999px;padding:2px}
+.lang-toggle button{border:0;background:transparent;color:var(--muted);padding:4px 11px;border-radius:999px;cursor:pointer;font-weight:600;font-size:12px;transition:.18s}
+.lang-toggle button.active{background:linear-gradient(135deg,#38bdf8,#6366f1);color:#041022}
+/* Sidebar */
+aside{background:rgba(11,18,34,.82);border-right:1px solid var(--border);padding:14px 10px;overflow-y:auto;display:flex;flex-direction:column;gap:4px}
+.nav-sec{font-size:10px;text-transform:uppercase;letter-spacing:1.1px;color:#627799;padding:10px 12px 4px;font-weight:700}
+.nav-btn{display:flex;align-items:center;justify-content:space-between;width:100%;border:1px solid transparent;background:transparent;color:var(--muted);padding:10px 12px;border-radius:10px;cursor:pointer;font-size:13px;font-weight:500;text-align:left;transition:.16s}
+.nav-btn:hover{background:rgba(56,189,248,.08);color:var(--text)}
+.nav-btn.active{background:linear-gradient(90deg,rgba(56,189,248,.18),rgba(99,102,241,.10));border-color:rgba(56,189,248,.35);color:#fff;font-weight:600}
+.nav-left{display:flex;align-items:center;gap:10px}
+.nav-ico{width:20px;text-align:center;font-size:15px}
+/* Main content */
+main{overflow-y:auto;padding:20px 24px 36px;display:flex;flex-direction:column;gap:16px}
+.panel{display:none;flex-direction:column;gap:16px}
+.panel.active{display:flex}
+.card{background:linear-gradient(180deg,rgba(19,31,56,.92),rgba(14,23,42,.92));border:1px solid var(--border);border-radius:var(--radius);padding:16px 18px;box-shadow:var(--shadow)}
+.card-hdr{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px;flex-wrap:wrap}
+.card-title{font-size:15px;font-weight:700;display:flex;align-items:center;gap:8px}
+.subtabs{display:flex;gap:8px;flex-wrap:wrap}
+.subtab{border:1px solid var(--border);background:var(--bg2);color:var(--muted);padding:7px 14px;border-radius:9px;cursor:pointer;font-weight:600;font-size:12.5px;transition:.16s}
+.subtab.active{background:rgba(56,189,248,.16);border-color:var(--accent);color:#fff}
+.subpane{display:none;flex-direction:column;gap:14px}
+.subpane.active{display:flex}
+/* Forms & Controls */
+.grid{display:grid;gap:12px}
+.g2{grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}
+.g3{grid-template-columns:repeat(auto-fit,minmax(175px,1fr))}
+.g4{grid-template-columns:repeat(auto-fit,minmax(140px,1fr))}
+.split{display:grid;grid-template-columns:1.2fr 1fr;gap:16px}
+@media(max-width:1040px){.app{grid-template-columns:1fr}.split{grid-template-columns:1fr}aside{display:none}}
+label.fld{display:flex;flex-direction:column;gap:5px;font-size:11.5px;color:var(--muted);font-weight:600}
+input,select,textarea{background:#091120;border:1px solid var(--border);color:var(--text);padding:8px 10px;border-radius:8px;font-family:var(--mono);font-size:12.5px;outline:none;transition:.15s;width:100%}
+input:focus,select:focus,textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(56,189,248,.14)}
+textarea{min-height:68px;resize:vertical}
+.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.btn{border:1px solid var(--border);background:#162542;color:#e6edf7;padding:8px 14px;border-radius:9px;cursor:pointer;font-weight:600;font-size:12.5px;display:inline-flex;align-items:center;gap:6px;transition:.16s}
+.btn:hover{filter:brightness(1.12);transform:translateY(-1px)}
+.btn.primary{background:linear-gradient(135deg,#0ea5e9,#6366f1);border-color:transparent;color:#fff;box-shadow:0 4px 16px rgba(14,165,233,.28)}
+.btn.success{background:rgba(16,185,129,.18);border-color:rgba(52,211,153,.45);color:var(--green)}
+.btn.danger{background:rgba(239,68,68,.18);border-color:rgba(248,113,113,.45);color:var(--red)}
+.btn.warn{background:rgba(245,158,11,.18);border-color:rgba(251,191,36,.45);color:var(--yellow)}
+.btn.sm{padding:5px 10px;font-size:11.5px;border-radius:7px}
+.chip{background:#0b1529;border:1px solid var(--border);color:var(--accent);padding:4px 10px;border-radius:999px;font-size:11.5px;font-family:var(--mono);cursor:pointer}
+.chip:hover{border-color:var(--accent);background:rgba(56,189,248,.12)}
+/* KPI & Badges */
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}
+.kpi{background:#0a1324;border:1px solid var(--border);border-radius:11px;padding:11px 13px}
+.kpi .k{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.6px}
+.kpi .v{font-size:20px;font-weight:700;font-family:var(--mono);margin-top:4px;color:#fff}
+.badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;font-family:var(--mono)}
+.b-ok{background:rgba(52,211,153,.15);color:var(--green);border:1px solid rgba(52,211,153,.35)}
+.b-err{background:rgba(248,113,113,.15);color:var(--red);border:1px solid rgba(248,113,113,.35)}
+.b-warn{background:rgba(251,191,36,.15);color:var(--yellow);border:1px solid rgba(251,191,36,.35)}
+.b-info{background:rgba(56,189,248,.15);color:var(--accent);border:1px solid rgba(56,189,248,.35)}
+/* Tables & Logs */
+.tbl-wrap{overflow:auto;max-height:360px;border:1px solid var(--border);border-radius:10px;background:#08101f}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+th{position:sticky;top:0;background:#101b33;color:var(--muted);text-align:left;padding:9px 10px;font-size:11px;text-transform:uppercase;letter-spacing:.6px;border-bottom:1px solid var(--border)}
+td{padding:8px 10px;border-bottom:1px solid rgba(34,50,82,.5);font-family:var(--mono);vertical-align:top}
+tr:hover td{background:rgba(56,189,248,.06)}
+pre.code{background:#070e1c;border:1px solid var(--border);border-radius:10px;padding:12px;font-family:var(--mono);font-size:12px;color:#cbd5e1;overflow:auto;max-height:320px;white-space:pre-wrap;word-break:break-word}
+.progress{height:7px;background:#091120;border-radius:999px;overflow:hidden;border:1px solid var(--border)}
+.progress>div{height:100%;background:linear-gradient(90deg,#38bdf8,#34d399);width:0%;transition:width .25s}
+/* Canvas Trend */
+.chart-box{position:relative;background:#070e1c;border:1px solid var(--border);border-radius:12px;padding:10px;height:360px}
+canvas.trend-canvas{width:100%;height:100%;display:block;cursor:crosshair}
+.tooltip{position:absolute;pointer-events:none;background:rgba(9,17,34,.94);border:1px solid rgba(56,189,248,.45);border-radius:9px;padding:8px 10px;font-family:var(--mono);font-size:11.5px;color:#fff;box-shadow:0 8px 24px rgba(0,0,0,.5);display:none;z-index:10;min-width:165px}
+.dropzone{border:1.5px dashed var(--border);border-radius:10px;padding:12px;text-align:center;color:var(--muted);font-size:12px;cursor:pointer;transition:.16s}
+.dropzone:hover,.dropzone.drag{border-color:var(--accent);background:rgba(56,189,248,.07);color:#fff}
+.toast{position:fixed;bottom:18px;right:20px;background:#101c36;border:1px solid var(--accent);color:#fff;padding:10px 16px;border-radius:10px;box-shadow:var(--shadow);font-size:13px;z-index:999;opacity:0;transform:translateY(10px);transition:.22s;pointer-events:none}
+.toast.show{opacity:1;transform:translateY(0)}
+.reg-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(125px,1fr));gap:8px}
+.reg-cell{background:#091120;border:1px solid var(--border);border-radius:9px;padding:8px 10px;font-family:var(--mono)}
+.reg-cell .a{font-size:11px;color:var(--muted)}
+.reg-cell .v{font-size:16px;font-weight:700;color:var(--accent);margin-top:2px}
+.reg-cell .h{font-size:10.5px;color:#7c93b8}
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand">
+      <div class="logo">GB</div>
+      <div>
+        <h1>GBScanner <span id="hdr-ver">v1.1.0</span></h1>
+      </div>
+    </div>
+    <div class="hdr-right">
+      <div class="pill-status"><span class="dot on" id="hdr-live-dot"></span><span id="hdr-ip">Local Ready</span></div>
+      <div class="pill-status" id="hdr-rec-pill" style="display:none"><span class="dot rec"></span><span id="hdr-rec-txt">REC</span></div>
+      <div class="lang-toggle">
+        <button id="btn-lang-en" class="active" onclick="setLang('en')">EN</button>
+        <button id="btn-lang-vi" onclick="setLang('vi')">VI</button>
+      </div>
+    </div>
+  </header>
+
+  <aside>
+    <div class="nav-sec" data-i18n="sec_network">Network</div>
+    <button class="nav-btn active" data-tab="scan" onclick="openTab('scan')"><span class="nav-left"><span class="nav-ico">🌐</span><span data-i18n="nav_scan">Network Scan</span></span><span class="dot" id="dot-scan"></span></button>
+    <button class="nav-btn" data-tab="ping" onclick="openTab('ping')"><span class="nav-left"><span class="nav-ico">📡</span><span data-i18n="nav_ping">Ping Monitor</span></span><span class="dot" id="dot-ping"></span></button>
+
+    <div class="nav-sec" data-i18n="sec_industrial">Industrial &amp; IoT</div>
+    <button class="nav-btn" data-tab="modbus" onclick="openTab('modbus')"><span class="nav-left"><span class="nav-ico">🏭</span><span data-i18n="nav_modbus">Modbus TCP / RTU</span></span><span class="dot" id="dot-modbus"></span></button>
+    <button class="nav-btn" data-tab="mqtt" onclick="openTab('mqtt')"><span class="nav-left"><span class="nav-ico">📨</span><span data-i18n="nav_mqtt">MQTT 3.1.1 / 5.0</span></span><span class="dot" id="dot-mqtt"></span></button>
+    <button class="nav-btn" data-tab="bacnet" onclick="openTab('bacnet')"><span class="nav-left"><span class="nav-ico">🏢</span><span data-i18n="nav_bacnet">BACnet/IP</span></span><span class="dot" id="dot-bacnet"></span></button>
+    <button class="nav-btn" data-tab="eip" onclick="openTab('eip')"><span class="nav-left"><span class="nav-ico">⚙️</span><span data-i18n="nav_eip">EtherNet/IP</span></span><span class="dot" id="dot-eip"></span></button>
+
+    <div class="nav-sec" data-i18n="sec_web">Web Protocols</div>
+    <button class="nav-btn" data-tab="rest" onclick="openTab('rest')"><span class="nav-left"><span class="nav-ico">⚡</span><span data-i18n="nav_rest">REST API</span></span><span class="dot" id="dot-rest"></span></button>
+    <button class="nav-btn" data-tab="ws" onclick="openTab('ws')"><span class="nav-left"><span class="nav-ico">🔌</span><span data-i18n="nav_ws">WebSocket</span></span><span class="dot" id="dot-ws"></span></button>
+
+    <div class="nav-sec" data-i18n="sec_analytics">Analytics &amp; System</div>
+    <button class="nav-btn" data-tab="trend" onclick="openTab('trend')"><span class="nav-left"><span class="nav-ico">📈</span><span data-i18n="nav_trend">Live Trend &amp; CSV</span></span><span class="dot" id="dot-trend"></span></button>
+    <button class="nav-btn" data-tab="hw" onclick="openTab('hw')"><span class="nav-left"><span class="nav-ico">🖥️</span><span data-i18n="nav_hw">Hardware &amp; NICs</span></span><span class="dot"></span></button>
+  </aside>
+
+  <main>
+    <!-- 1. NETWORK SCAN -->
+    <section class="panel active" id="tab-scan">
+      <div class="card">
+        <div class="card-hdr">
+          <div class="card-title">🌐 <span data-i18n="nav_scan">Network Scan</span></div>
+          <div class="row" id="scan-subnets"></div>
+        </div>
+        <div class="grid g4">
+          <label class="fld"><span data-i18n="lbl_target">Target IP / CIDR / Range</span><input id="scan-target" placeholder="192.168.1.0/24" /></label>
+          <label class="fld"><span data-i18n="lbl_profile">Port Profile</span><select id="scan-profile"><option value="fast">Fast (~26 ports)</option><option value="standard" selected>Standard (~100+ ports)</option><option value="deep">Deep (~1150 ports)</option></select></label>
+          <label class="fld"><span data-i18n="lbl_custom_ports">Custom Ports (optional)</span><input id="scan-ports" placeholder="22,80,443,502,1883,8080" /></label>
+          <label class="fld"><span data-i18n="lbl_timeout">Timeout (s)</span><input id="scan-timeout" type="number" step="0.1" value="0.8" /></label>
+        </div>
+        <div class="row" style="margin-top:12px">
+          <button class="btn primary" onclick="startScan()">▶ <span data-i18n="btn_start_scan">Start Scan</span></button>
+          <button class="btn danger" onclick="postApi('/api/scan/stop')">■ <span data-i18n="btn_stop">Stop</span></button>
+          <label class="row" style="font-size:12px;color:var(--muted)"><input type="checkbox" id="scan-snmp" style="width:auto" /> SNMP v2c (public)</label>
+          <input id="scan-filter" placeholder="Filter IP / MAC / Vendor / Port..." style="max-width:260px;margin-left:auto" oninput="renderScanTable()" />
+        </div>
+        <div style="margin-top:12px">
+          <div class="progress"><div id="scan-bar"></div></div>
+          <div style="font-size:11.5px;color:var(--muted);margin-top:5px;font-family:var(--mono)" id="scan-prog-txt">Ready</div>
+        </div>
+      </div>
+      <div class="split">
+        <div class="card">
+          <div class="card-hdr"><div class="card-title"><span data-i18n="lbl_discovered_hosts">Discovered Hosts</span> <span class="badge b-info" id="scan-count">0</span></div></div>
+          <div class="tbl-wrap"><table><thead><tr><th>IP</th><th>Name</th><th>MAC / Vendor</th><th>RTT</th><th>Role / OS</th><th>Ports</th></tr></thead><tbody id="scan-tbody"></tbody></table></div>
+        </div>
+        <div class="card">
+          <div class="card-hdr">
+            <div class="card-title" id="scan-det-title" data-i18n="lbl_host_detail">Host Inspector</div>
+            <button class="btn sm primary" id="btn-deep" style="display:none" onclick="deepInspectSelected()">🔍 Deep Inspect</button>
+          </div>
+          <pre class="code" id="scan-detail">Select a host row to inspect open ports, HTTP/TLS certificates, NetBIOS, mDNS, UPnP &amp; security findings.</pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. PING -->
+    <section class="panel" id="tab-ping">
+      <div class="card">
+        <div class="card-hdr">
+          <div class="card-title">📡 <span data-i18n="nav_ping">Ping Monitor</span></div>
+          <button class="btn sm success" onclick="jumpTrend('ping')">📈 <span data-i18n="btn_open_trend">Open in Live Trend</span></button>
+        </div>
+        <div class="grid g4">
+          <label class="fld"><span data-i18n="lbl_ip_host">IP / Hostname</span><input id="ping-target" value="8.8.8.8" /></label>
+          <label class="fld"><span data-i18n="lbl_count_zero">Count (0 = Continuous)</span><input id="ping-count" type="number" value="0" /></label>
+          <label class="fld"><span data-i18n="lbl_interval">Interval (s)</span><input id="ping-interval" type="number" step="0.1" value="1.0" /></label>
+          <label class="fld"><span data-i18n="lbl_timeout">Timeout (s)</span><input id="ping-timeout" type="number" step="0.1" value="1.0" /></label>
+        </div>
+        <div class="row" style="margin-top:12px">
+          <button class="btn primary" onclick="startPing()">▶ <span data-i18n="btn_start">Start</span></button>
+          <button class="btn danger" onclick="postApi('/api/ping/stop')">■ <span data-i18n="btn_stop">Stop</span></button>
+          <button class="btn" onclick="postApi('/api/ping/clear')">🗑 <span data-i18n="btn_clear">Clear</span></button>
+        </div>
+      </div>
+      <div class="kpis">
+        <div class="kpi"><div class="k">Sent / Recv</div><div class="v" id="pk-sr">0 / 0</div></div>
+        <div class="kpi"><div class="k">Loss</div><div class="v" id="pk-loss">0%</div></div>
+        <div class="kpi"><div class="k">Min RTT</div><div class="v" id="pk-min">-</div></div>
+        <div class="kpi"><div class="k">Avg RTT</div><div class="v" id="pk-avg">-</div></div>
+        <div class="kpi"><div class="k">Max RTT</div><div class="v" id="pk-max">-</div></div>
+      </div>
+      <div class="card">
+        <div class="tbl-wrap"><table><thead><tr><th>#</th><th>Time</th><th>Status</th><th>RTT (ms)</th><th>TTL</th><th>Detail</th></tr></thead><tbody id="ping-tbody"></tbody></table></div>
+      </div>
+    </section>
+
+    <!-- 3. MODBUS -->
+    <section class="panel" id="tab-modbus">
+      <div class="card">
+        <div class="card-hdr">
+          <div class="card-title">🏭 <span data-i18n="nav_modbus">Modbus TCP / RTU</span></div>
+          <div class="subtabs">
+            <button class="subtab active" onclick="openSub('modbus','poll',this)">Master Poller</button>
+            <button class="subtab" onclick="openSub('modbus','scan',this)">Slave Scanner</button>
+            <button class="subtab" onclick="openSub('modbus','sim',this)">Slave Simulator</button>
+          </div>
+        </div>
+
+        <!-- Modbus Poller -->
+        <div class="subpane active" id="sub-modbus-poll">
+          <div class="grid g4">
+            <label class="fld">Protocol<select id="mb-proto" onchange="toggleMbProto('mb')"><option value="tcp">Modbus TCP</option><option value="rtu">Modbus RTU (COM)</option></select></label>
+            <label class="fld mb-tcp-f">Slave IP<input id="mb-ip" value="127.0.0.1" /></label>
+            <label class="fld mb-tcp-f">TCP Port<input id="mb-port" type="number" value="502" /></label>
+            <label class="fld mb-rtu-f" style="display:none">COM / Serial Port<input id="mb-com" value="COM3" /></label>
+            <label class="fld mb-rtu-f" style="display:none">Baudrate<input id="mb-baud" type="number" value="9600" /></label>
+            <label class="fld">Unit ID<input id="mb-unit" type="number" value="1" /></label>
+            <label class="fld">Function Code<select id="mb-fc"><option value="3" selected>FC03 Holding Reg</option><option value="4">FC04 Input Reg</option><option value="1">FC01 Coils</option><option value="2">FC02 Discrete In</option></select></label>
+            <label class="fld">Start Addr<input id="mb-addr" type="number" value="0" /></label>
+            <label class="fld">Quantity<input id="mb-qty" type="number" value="12" /></label>
+            <label class="fld">Count (0=Cont)<input id="mb-count" type="number" value="0" /></label>
+            <label class="fld">Interval (s)<input id="mb-interval" type="number" step="0.1" value="1.0" /></label>
+          </div>
+          <div class="row">
+            <button class="btn primary" onclick="startMbPoll()">▶ Start Poll</button>
+            <button class="btn danger" onclick="postApi('/api/modbus/poll/stop')">■ Stop</button>
+            <button class="btn success" onclick="jumpTrend('modbus')">📈 Live Trend</button>
+            <span id="mb-poll-stat" class="badge b-info" style="margin-left:auto">IDLE</span>
+          </div>
+          <div class="reg-grid" id="mb-reg-grid"></div>
+        </div>
+
+        <!-- Modbus Scanner -->
+        <div class="subpane" id="sub-modbus-scan">
+          <div class="grid g4">
+            <label class="fld">Protocol<select id="mbs-proto"><option value="tcp">Modbus TCP</option><option value="rtu">Modbus RTU</option></select></label>
+            <label class="fld">Target IP/CIDR or COM<input id="mbs-target" value="127.0.0.1" /></label>
+            <label class="fld">TCP Port<input id="mbs-port" type="number" value="502" /></label>
+            <label class="fld">Unit IDs<input id="mbs-units" value="1-32" /></label>
+          </div>
+          <div class="row">
+            <button class="btn primary" onclick="startMbScan()">▶ Scan Online Slaves</button>
+            <button class="btn danger" onclick="postApi('/api/modbus/scan/stop')">■ Stop</button>
+            <span id="mbs-prog" style="font-family:var(--mono);font-size:12px;color:var(--muted)">Ready</span>
+          </div>
+          <div class="tbl-wrap"><table><thead><tr><th>Target</th><th>Unit</th><th>Status</th><th>RTT</th><th>Sample</th><th>Action</th></tr></thead><tbody id="mbs-tbody"></tbody></table></div>
+        </div>
+
+        <!-- Modbus Simulator -->
+        <div class="subpane" id="sub-modbus-sim">
+          <div class="grid g4">
+            <label class="fld">Protocol<select id="mbsim-proto"><option value="tcp">Modbus TCP Server</option><option value="rtu">Modbus RTU Slave</option></select></label>
+            <label class="fld">Bind IP / COM<input id="mbsim-bind" value="0.0.0.0" /></label>
+            <label class="fld">Port<input id="mbsim-port" type="number" value="1502" /></label>
+            <label class="fld">Unit ID<input id="mbsim-unit" type="number" value="1" /></label>
+            <label class="fld">Auto Pattern<select id="mbsim-pat"><option value="static">static</option><option value="sine" selected>sine</option><option value="increment">increment</option><option value="random">random</option><option value="ramp">ramp</option></select></label>
+            <label class="fld">Min / Max<div class="row"><input id="mbsim-min" type="number" value="0" style="width:46%" /><input id="mbsim-max" type="number" value="1000" style="width:46%" /></div></label>
+            <label class="fld">Tick (s)<input id="mbsim-tick" type="number" step="0.1" value="1.0" /></label>
+            <label class="fld">Set Registers (e.g. 0=100,1=250)<div class="row"><input id="mbsim-set" placeholder="0=500,1=250" /><button class="btn sm" onclick="setMbSimVals()">Set</button></div></label>
+          </div>
+          <div class="row">
+            <button class="btn primary" onclick="startMbSim()">▶ Start Simulator</button>
+            <button class="btn danger" onclick="postApi('/api/modbus/sim/stop')">■ Stop</button>
+            <button class="btn success" onclick="jumpTrend('modbus_sim')">📈 Live Trend</button>
+            <span id="mbsim-stat" class="badge b-warn" style="margin-left:auto">STOPPED</span>
+          </div>
+          <div class="reg-grid" id="mbsim-grid"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. MQTT -->
+    <section class="panel" id="tab-mqtt">
+      <div class="card">
+        <div class="card-hdr">
+          <div class="card-title">📨 <span data-i18n="nav_mqtt">MQTT 3.1.1</span></div>
+          <div class="subtabs">
+            <button class="subtab active" onclick="openSub('mqtt','client',this)">Client Sub / Pub</button>
+            <button class="subtab" onclick="openSub('mqtt','broker',this)">Mini Broker Sim</button>
+            <button class="subtab" onclick="openSub('mqtt','scan',this)">Broker Scanner</button>
+          </div>
+        </div>
+
+        <!-- MQTT Client -->
+        <div class="subpane active" id="sub-mqtt-client">
+          <div class="grid g5">
+            <label class="fld">Broker Host<input id="mqc-host" value="127.0.0.1" /></label>
+            <label class="fld">Port<input id="mqc-port" type="number" value="1883" /></label>
+            <label class="fld">MQTT Version<select id="mqc-ver"><option value="auto">Auto (5.0 → 3.1.1)</option><option value="5.0">MQTT 5.0</option><option value="3.1.1">MQTT 3.1.1</option></select></label>
+            <label class="fld">Subscribe Topics<input id="mqc-topics" value="#" /></label>
+            <label class="fld">User / Pass<div class="row"><input id="mqc-user" placeholder="user" style="width:46%" /><input id="mqc-pass" type="password" placeholder="pass" style="width:46%" /></div></label>
+          </div>
+          <div class="row">
+            <button class="btn primary" onclick="connectMqtt()">🔌 Connect</button>
+            <button class="btn danger" onclick="postApi('/api/mqtt/client/disconnect')">■ Disconnect</button>
+            <button class="btn warn" onclick="toggleMqttAutoPub()">⚡ Toggle Auto-Pub (json_sensor)</button>
+            <button class="btn success" onclick="jumpTrend('mqtt_client')">📈 Live Trend</button>
+            <span id="mqc-stat" class="badge b-warn" style="margin-left:auto">DISCONNECTED</span>
+          </div>
+          <div class="row">
+            <input id="mqc-pub-topic" value="factory/line1/temp" style="max-width:190px" placeholder="Topic" />
+            <input id="mqc-pub-payload" value='{"temp_c":26.4,"hum_pct":58.2}' placeholder="Payload (text or JSON)" />
+            <input id="mqc-pub-ct" style="max-width:140px" placeholder="v5 Content-Type" />
+            <input id="mqc-pub-uprops" style="max-width:155px" placeholder="v5 k=v, k2=v2" />
+            <button class="btn primary" onclick="publishMqtt()">Publish</button>
+          </div>
+          <div class="tbl-wrap"><table><thead><tr><th>#</th><th>Ver</th><th>Dir</th><th>Time</th><th>Topic</th><th>Payload / v5 Props</th></tr></thead><tbody id="mqc-tbody"></tbody></table></div>
+        </div>
+
+        <!-- Mini Broker -->
+        <div class="subpane" id="sub-mqtt-broker">
+          <div class="grid g4">
+            <label class="fld">Bind IP<input id="mqb-bind" value="0.0.0.0" /></label>
+            <label class="fld">Listen Port<input id="mqb-port" type="number" value="1883" /></label>
+            <label class="fld">Auth Mode<select id="mqb-anon"><option value="1">Allow Anonymous (v3.1.1 + v5.0)</option><option value="0">Require User/Pass</option></select></label>
+            <label class="fld">User / Pass<div class="row"><input id="mqb-user" placeholder="admin" style="width:46%" /><input id="mqb-pass" type="password" placeholder="secret" style="width:46%" /></div></label>
+          </div>
+          <div class="row">
+            <button class="btn primary" onclick="startMqttBroker()">▶ Start Dual Mini Broker (3.1.1 + 5.0)</button>
+            <button class="btn danger" onclick="postApi('/api/mqtt/broker/stop')">■ Stop</button>
+            <button class="btn success" onclick="jumpTrend('mqtt_broker')">📈 Live Trend</button>
+            <span id="mqb-stat" class="badge b-warn" style="margin-left:auto">STOPPED</span>
+          </div>
+          <div class="tbl-wrap"><table><thead><tr><th>#</th><th>Time</th><th>Client</th><th>Topic</th><th>Payload</th></tr></thead><tbody id="mqb-tbody"></tbody></table></div>
+        </div>
+
+        <!-- MQTT Scan -->
+        <div class="subpane" id="sub-mqtt-scan">
+          <div class="grid g4">
+            <label class="fld">Target IP / CIDR<input id="mqs-target" value="127.0.0.1" /></label>
+            <label class="fld">Port<input id="mqs-port" type="number" value="1883" /></label>
+            <label class="fld">Protocol Version<select id="mqs-ver"><option value="auto">Auto (5.0 → 3.1.1)</option><option value="5.0">MQTT 5.0</option><option value="3.1.1">MQTT 3.1.1</option></select></label>
+            <label class="fld">Timeout (s)<input id="mqs-timeout" type="number" step="0.1" value="0.8" /></label>
+          </div>
+          <div class="row">
+            <button class="btn primary" onclick="startMqttScan()">▶ Scan Brokers</button>
+            <button class="btn danger" onclick="postApi('/api/mqtt/scan/stop')">■ Stop</button>
+          </div>
+          <div class="tbl-wrap"><table><thead><tr><th>Target</th><th>Version</th><th>Auth</th><th>RTT</th><th>$SYS / Capabilities</th></tr></thead><tbody id="mqs-tbody"></tbody></table></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. REST API -->
+    <section class="panel" id="tab-rest">
+      <div class="card">
+        <div class="card-hdr">
+          <div class="card-title">⚡ <span data-i18n="nav_rest">REST API</span></div>
+          <div class="subtabs">
+            <button class="subtab active" onclick="openSub('rest','client',this)">REST Client</button>
+            <button class="subtab" onclick="openSub('rest','server',this)">Mock REST Server</button>
+          </div>
+        </div>
+        <div class="subpane active" id="sub-rest-client">
+          <div class="row">
+            <select id="rc-method" style="max-width:110px"><option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option><option>HEAD</option><option>OPTIONS</option></select>
+            <input id="rc-url" value="http://127.0.0.1:8080/api/data" />
+            <button class="btn primary" onclick="sendRest()">▶ Send</button>
+            <button class="btn danger" onclick="postApi('/api/rest/client/stop')">■ Stop</button>
+            <button class="btn success" onclick="jumpTrend('rest_client')">📈 Trend</button>
+          </div>
+          <div class="grid g4">
+            <label class="fld">Auth<select id="rc-auth"><option value="none">None</option><option value="bearer">Bearer Token</option><option value="basic">Basic Auth</option><option value="apikey">API Key</option></select></label>
+            <label class="fld">Token / Key<input id="rc-token" placeholder="Optional token" /></label>
+            <label class="fld">Count (0=Poll)<input id="rc-count" type="number" value="1" /></label>
+            <label class="fld">Interval (s)<input id="rc-interval" type="number" step="0.1" value="1.0" /></label>
+          </div>
+          <div class="grid g2">
+            <label class="fld">Custom Headers (Key: Value; ...)<input id="rc-headers" placeholder="Accept: application/json" /></label>
+            <label class="fld">Request Body (JSON / Text)<input id="rc-body" placeholder='{"cmd":"status"}' /></label>
+          </div>
+          <div class="split">
+            <div class="tbl-wrap"><table><thead><tr><th>#</th><th>Method</th><th>Status</th><th>RTT</th><th>Size</th></tr></thead><tbody id="rc-tbody"></tbody></table></div>
+            <pre class="code" id="rc-preview">Response body &amp; headers will appear here.</pre>
+          </div>
+        </div>
+
+        <div class="subpane" id="sub-rest-server">
+          <div class="grid g4">
+            <label class="fld">Bind IP<input id="rs-bind" value="0.0.0.0" /></label>
+            <label class="fld">Port<input id="rs-port" type="number" value="8080" /></label>
+            <label class="fld">Default Path<input id="rs-path" value="/api/data" /></label>
+            <label class="fld">Pattern<select id="rs-pat"><option value="json_sensor" selected>json_sensor</option><option value="static">static</option><option value="increment">increment</option><option value="sine">sine</option><option value="random">random</option><option value="echo">echo</option></select></label>
+            <label class="fld">HTTP Status<input id="rs-status" type="number" value="200" /></label>
+            <label class="fld">Delay (ms)<input id="rs-delay" type="number" value="0" /></label>
+            <label class="fld">Custom Route Path<input id="rs-rpath" placeholder="/api/custom" /></label>
+            <label class="fld">Custom Route JSON<div class="row"><input id="rs-rbody" placeholder='{"ok":true}' /><button class="btn sm" onclick="addRestRoute()">Add</button></div></label>
+          </div>
+          <div class="row">
+            <button class="btn primary" onclick="startRestServer()">▶ Start Mock Server</button>
+            <button class="btn danger" onclick="postApi('/api/rest/server/stop')">■ Stop</button>
+            <button class="btn success" onclick="jumpTrend('rest_server')">📈 Live Trend</button>
+            <span id="rs-stat" class="badge b-warn" style="margin-left:auto">STOPPED</span>
+          </div>
+          <div class="tbl-wrap"><table><thead><tr><th>#</th><th>Time</th><th>Client</th><th>Method</th><th>Path</th><th>Status</th></tr></thead><tbody id="rs-tbody"></tbody></table></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6. WEBSOCKET -->
+    <section class="panel" id="tab-ws">
+      <div class="card">
+        <div class="card-hdr">
+          <div class="card-title">🔌 <span data-i18n="nav_ws">WebSocket</span></div>
+          <div class="subtabs">
+            <button class="subtab active" onclick="openSub('ws','server',this)">Server Simulator</button>
+            <button class="subtab" onclick="openSub('ws','client',this)">WebSocket Client</button>
+          </div>
+        </div>
+        <div class="subpane active" id="sub-ws-server">
+          <div class="grid g4">
+            <label class="fld">Bind IP<input id="wss-bind" value="0.0.0.0" /></label>
+            <label class="fld">Port<input id="wss-port" type="number" value="8765" /></label>
+            <label class="fld">Path<input id="wss-path" value="/ws" /></label>
+            <label class="fld">Reply Mode<select id="wss-reply"><option value="echo">echo</option><option value="ack_json">ack_json</option><option value="broadcast">broadcast</option><option value="off">off</option></select></label>
+            <label class="fld">Auto-Push Pattern<select id="wss-pat"><option value="json_sensor">json_sensor</option><option value="sine">sine</option><option value="increment">increment</option><option value="random">random</option><option value="static">static</option></select></label>
+            <label class="fld">Interval (s)<input id="wss-int" type="number" step="0.1" value="1.0" /></label>
+            <label class="fld">Auto-Push<select id="wss-auto"><option value="1">ON</option><option value="0">OFF</option></select></label>
+            <label class="fld">Broadcast Text<div class="row"><input id="wss-bcast" placeholder='{"msg":"hello"}' /><button class="btn sm" onclick="wsBroadcast()">Send</button></div></label>
+          </div>
+          <div class="row">
+            <button class="btn primary" onclick="startWsServer()">▶ Start WS Server</button>
+            <button class="btn danger" onclick="postApi('/api/ws/server/stop')">■ Stop</button>
+            <button class="btn" onclick="postApi('/api/ws/server/push')">⚡ Push 1 Frame</button>
+            <button class="btn success" onclick="jumpTrend('ws_server')">📈 Live Trend</button>
+            <span id="wss-stat" class="badge b-warn" style="margin-left:auto">STOPPED</span>
+          </div>
+          <div class="tbl-wrap"><table><thead><tr><th>#</th><th>Time</th><th>Dir</th><th>Client</th><th>Payload</th></tr></thead><tbody id="wss-tbody"></tbody></table></div>
+        </div>
+
+        <div class="subpane" id="sub-ws-client">
+          <div class="row">
+            <input id="wsc-url" value="ws://127.0.0.1:8765/ws" />
+            <button class="btn primary" onclick="connectWsClient()">🔌 Connect</button>
+            <button class="btn danger" onclick="postApi('/api/ws/client/disconnect')">■ Disconnect</button>
+            <button class="btn" onclick="postApi('/api/ws/client/ping')">PING</button>
+            <button class="btn success" onclick="jumpTrend('ws_client')">📈 Trend</button>
+            <span id="wsc-stat" class="badge b-warn">DISCONNECTED</span>
+          </div>
+          <div class="row">
+            <input id="wsc-send" placeholder='Type message or JSON to send...' />
+            <button class="btn primary" onclick="sendWsClient()">Send Frame</button>
+          </div>
+          <div class="tbl-wrap"><table><thead><tr><th>#</th><th>Time</th><th>Dir</th><th>Size</th><th>Payload</th></tr></thead><tbody id="wsc-tbody"></tbody></table></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6b. BACNET/IP -->
+    <section class="panel" id="tab-bacnet">
+      <div class="card">
+        <div class="card-hdr">
+          <div class="card-title">🏢 <span data-i18n="nav_bacnet">BACnet/IP</span> <span class="badge b-info">UDP 47808 · ASHRAE 135</span></div>
+          <div class="subtabs">
+            <button class="subtab active" onclick="openSub('bac','scan',this)">Who-Is Discovery</button>
+            <button class="subtab" onclick="openSub('bac','poll',this)">Point Poller &amp; Write</button>
+            <button class="subtab" onclick="openSub('bac','sim',this)">Device Simulator</button>
+          </div>
+        </div>
+        <div class="subpane active" id="sub-bac-scan">
+          <div class="grid g4">
+            <label class="fld">Broadcast / IP<input id="bacs-target" value="255.255.255.255" /></label>
+            <label class="fld">UDP Port<input id="bacs-port" type="number" value="47808" /></label>
+            <label class="fld">Timeout (s)<input id="bacs-timeout" type="number" step="0.2" value="2.0" /></label>
+            <label class="fld">Device ID Range<div class="row"><input id="bacs-low" placeholder="Low" style="width:46%" /><input id="bacs-high" placeholder="High" style="width:46%" /></div></label>
+          </div>
+          <div class="row">
+            <button class="btn primary" onclick="startBacScan()">▶ Who-Is Discovery</button>
+            <button class="btn danger" onclick="postApi('/api/bacnet/scan/stop')">■ Stop</button>
+            <span id="bacs-stat" class="badge b-info" style="margin-left:auto">IDLE</span>
+          </div>
+          <div class="tbl-wrap"><table><thead><tr><th>Dev ID</th><th>IP:Port</th><th>Name</th><th>Vendor</th><th>Model</th><th>RTT</th><th>Action</th></tr></thead><tbody id="bacs-tbody"></tbody></table></div>
+          <div id="bacs-objs" style="margin-top:10px"></div>
+        </div>
+        <div class="subpane" id="sub-bac-poll">
+          <div class="grid g4">
+            <label class="fld">Device IP<input id="bacp-ip" value="127.0.0.1" /></label>
+            <label class="fld">UDP Port<input id="bacp-port" type="number" value="47808" /></label>
+            <label class="fld">Points (AI:0, AV:0, BI:0)<input id="bacp-pts" value="AI:0, AI:1, AV:0, BI:0" /></label>
+            <label class="fld">Interval (s)<input id="bacp-int" type="number" step="0.1" value="1.0" /></label>
+          </div>
+          <div class="row">
+            <button class="btn primary" onclick="startBacPoll()">▶ Start Poll</button>
+            <button class="btn danger" onclick="postApi('/api/bacnet/poll/stop')">■ Stop</button>
+            <button class="btn success" onclick="jumpTrend('bacnet')">📈 Live Trend</button>
+            <span id="bacp-stat" class="badge b-warn" style="margin-left:auto">IDLE</span>
+          </div>
+          <div class="row">
+            <input id="bacw-pt" value="AV:0" style="max-width:110px" placeholder="AV:0" />
+            <input id="bacw-val" value="23.5" style="max-width:140px" placeholder="Value or null" />
+            <input id="bacw-prio" value="8" style="max-width:95px" placeholder="Prio 1-16" />
+            <button class="btn warn" onclick="writeBacPoint()">✎ WriteProperty (or Relinquish)</button>
+          </div>
+          <div class="reg-grid" id="bacp-grid"></div>
+          <div class="tbl-wrap" style="margin-top:10px"><table><thead><tr><th>#</th><th>Time</th><th>OK</th><th>RTT</th><th>Values</th></tr></thead><tbody id="bacp-tbody"></tbody></table></div>
+        </div>
+        <div class="subpane" id="sub-bac-sim">
+          <div class="grid g5">
+            <label class="fld">Bind IP<input id="bacsim-bind" value="0.0.0.0" /></label>
+            <label class="fld">UDP Port<input id="bacsim-port" type="number" value="47808" /></label>
+            <label class="fld">Device ID<input id="bacsim-id" type="number" value="1234" /></label>
+            <label class="fld">Device Name<input id="bacsim-name" value="GBScanner-HVAC-Sim" /></label>
+            <label class="fld">Waveform<select id="bacsim-pat"><option value="sine">Sine</option><option value="static">Static</option><option value="increment">Increment</option><option value="random">Random</option></select></label>
+          </div>
+          <div class="row">
+            <button class="btn primary" onclick="startBacSim()">▶ Start BACnet Sim</button>
+            <button class="btn danger" onclick="postApi('/api/bacnet/sim/stop')">■ Stop</button>
+            <button class="btn success" onclick="jumpTrend('bacnet_sim')">📈 Live Trend</button>
+            <span id="bacsim-stat" class="badge b-warn" style="margin-left:auto">STOPPED</span>
+          </div>
+          <div class="row">
+            <input id="bacsim-pt" value="AV:0" style="max-width:110px" placeholder="AV:0" />
+            <input id="bacsim-val" value="25.0" style="max-width:140px" placeholder="New Value" />
+            <button class="btn warn" onclick="setBacSimPoint()">Update Point</button>
+          </div>
+          <div class="tbl-wrap"><table><thead><tr><th>Point</th><th>Name</th><th>Value</th><th>Units</th><th>Mode / Priority</th></tr></thead><tbody id="bacsim-tbody"></tbody></table></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6c. ETHERNET/IP (ODVA CIP) -->
+    <section class="panel" id="tab-eip">
+      <div class="card">
+        <div class="card-hdr">
+          <div class="card-title">⚙️ <span data-i18n="nav_eip">EtherNet/IP</span> <span class="badge b-info">TCP/UDP 44818 · ODVA CIP</span></div>
+          <div class="subtabs">
+            <button class="subtab active" onclick="openSub('eip','scan',this)">ListIdentity Scan</button>
+            <button class="subtab" onclick="openSub('eip','poll',this)">Tag / CIP Poller &amp; Write</button>
+            <button class="subtab" onclick="openSub('eip','sim',this)">PLC Simulator</button>
+          </div>
+        </div>
+        <div class="subpane active" id="sub-eip-scan">
+          <div class="grid g3">
+            <label class="fld">Broadcast / IP<input id="eips-target" value="255.255.255.255" /></label>
+            <label class="fld">UDP Port<input id="eips-port" type="number" value="44818" /></label>
+            <label class="fld">Timeout (s)<input id="eips-timeout" type="number" step="0.2" value="2.0" /></label>
+          </div>
+          <div class="row">
+            <button class="btn primary" onclick="startEipScan()">▶ ListIdentity Scan</button>
+            <button class="btn danger" onclick="postApi('/api/eip/scan/stop')">■ Stop</button>
+            <span id="eips-stat" class="badge b-info" style="margin-left:auto">IDLE</span>
+          </div>
+          <div class="tbl-wrap"><table><thead><tr><th>IP:Port</th><th>Product</th><th>Vendor</th><th>Type</th><th>Rev</th><th>Serial</th><th>Action</th></tr></thead><tbody id="eips-tbody"></tbody></table></div>
+        </div>
+        <div class="subpane" id="sub-eip-poll">
+          <div class="grid g5">
+            <label class="fld">PLC IP<input id="eipp-ip" value="127.0.0.1" /></label>
+            <label class="fld">TCP Port<input id="eipp-port" type="number" value="44818" /></label>
+            <label class="fld">Mode<select id="eipp-mode"><option value="tag">TAG (Logix Symbolic)</option><option value="cip">CIP (Class/Inst/Attr)</option></select></label>
+            <label class="fld">Tags / CIP Paths<input id="eipp-targets" value="Temp_C, Pressure_Bar, Speed_RPM, Setpoint" /></label>
+            <label class="fld">Slot / Int(s)<div class="row"><input id="eipp-slot" placeholder="Slot" style="width:45%" /><input id="eipp-int" type="number" step="0.1" value="1.0" style="width:48%" /></div></label>
+          </div>
+          <div class="row">
+            <button class="btn primary" onclick="startEipPoll()">▶ Start Poll</button>
+            <button class="btn danger" onclick="postApi('/api/eip/poll/stop')">■ Stop</button>
+            <button class="btn success" onclick="jumpTrend('eip')">📈 Live Trend</button>
+            <span id="eipp-stat" class="badge b-warn" style="margin-left:auto">IDLE</span>
+          </div>
+          <div class="row">
+            <input id="eipw-tag" value="Setpoint" style="max-width:150px" placeholder="Tag Name" />
+            <input id="eipw-val" value="60.5" style="max-width:130px" placeholder="Value" />
+            <select id="eipw-type" style="max-width:110px"><option>REAL</option><option>DINT</option><option>INT</option><option>BOOL</option><option>STRING</option></select>
+            <button class="btn warn" onclick="writeEipTag()">✎ WriteTag</button>
+          </div>
+          <div class="reg-grid" id="eipp-grid"></div>
+          <div class="tbl-wrap" style="margin-top:10px"><table><thead><tr><th>#</th><th>Time</th><th>OK</th><th>RTT</th><th>Values</th></tr></thead><tbody id="eipp-tbody"></tbody></table></div>
+        </div>
+        <div class="subpane" id="sub-eip-sim">
+          <div class="grid g4">
+            <label class="fld">Bind IP<input id="eipsim-bind" value="0.0.0.0" /></label>
+            <label class="fld">TCP/UDP Port<input id="eipsim-port" type="number" value="44818" /></label>
+            <label class="fld">Product Name<input id="eipsim-name" value="GBScanner-EIP-Sim" /></label>
+            <label class="fld">Waveform<select id="eipsim-pat"><option value="sine">Sine</option><option value="static">Static</option><option value="increment">Increment</option><option value="random">Random</option></select></label>
+          </div>
+          <div class="row">
+            <button class="btn primary" onclick="startEipSim()">▶ Start PLC Sim</button>
+            <button class="btn danger" onclick="postApi('/api/eip/sim/stop')">■ Stop</button>
+            <button class="btn success" onclick="jumpTrend('eip_sim')">📈 Live Trend</button>
+            <span id="eipsim-stat" class="badge b-warn" style="margin-left:auto">STOPPED</span>
+          </div>
+          <div class="row">
+            <input id="eipsim-tag" value="Setpoint" style="max-width:150px" placeholder="Tag Name" />
+            <input id="eipsim-val" value="55.0" style="max-width:140px" placeholder="New Value" />
+            <button class="btn warn" onclick="setEipSimTag()">Update Tag</button>
+          </div>
+          <div class="tbl-wrap"><table><thead><tr><th>Tag Name</th><th>CIP Type</th><th>Value</th></tr></thead><tbody id="eipsim-tbody"></tbody></table></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 7. LIVE TREND & CSV -->
+    <section class="panel" id="tab-trend">
+      <div class="card">
+        <div class="card-hdr">
+          <div class="card-title">📈 <span id="tr-title">Live Trend &amp; CSV Recorder</span></div>
+          <div class="row">
+            <select id="tr-source" style="width:175px" onchange="changeTrendSource()">
+              <option value="modbus">Modbus Poller</option>
+              <option value="modbus_sim">Modbus Slave Sim</option>
+              <option value="mqtt_client">MQTT Client</option>
+              <option value="mqtt_broker">Mini MQTT Broker</option>
+              <option value="ping">Ping RTT</option>
+              <option value="rest_client">REST Client</option>
+              <option value="rest_server">Mock REST Server</option>
+              <option value="ws_client">WebSocket Client</option>
+              <option value="ws_server">WebSocket Server</option>
+              <option value="bacnet">BACnet/IP Poller</option>
+              <option value="bacnet_sim">BACnet/IP Simulator</option>
+              <option value="eip">EtherNet/IP Poller</option>
+              <option value="eip_sim">EtherNet/IP Simulator</option>
+            </select>
+            <select id="tr-style" style="width:118px" onchange="drawTrendCanvas()">
+              <option value="smooth" selected>Smooth Curve</option>
+              <option value="area">Gradient Area</option>
+              <option value="line">Sharp Line</option>
+            </select>
+            <select id="tr-win" style="width:115px" onchange="refreshTrend()">
+              <option value="60">60 pts</option>
+              <option value="120" selected>120 pts</option>
+              <option value="240">240 pts</option>
+              <option value="500">500 pts</option>
+              <option value="1000">1000 pts</option>
+              <option value="0">ALL</option>
+            </select>
+            <button class="btn danger" id="btn-rec" onclick="toggleRecord()">● <span data-i18n="btn_start_rec">Start REC (CSV)</span></button>
+            <button class="btn" id="btn-tr-pause" onclick="toggleTrendPause()">⏸ Pause</button>
+            <button class="btn" onclick="clearTrend()">🗑 Clear</button>
+          </div>
+        </div>
+        <div class="chart-box">
+          <canvas class="trend-canvas" id="trend-canvas"></canvas>
+          <div class="tooltip" id="tr-tooltip"></div>
+        </div>
+        <div class="row" style="margin-top:10px;justify-content:space-between">
+          <div class="row">
+            <input id="tr-filter" placeholder="Filter channels (e.g. 0,1 or temp_c)" style="width:240px" />
+            <button class="btn sm" onclick="applyTrendFilter()">Apply Filter</button>
+            <label class="row" style="font-size:12px;color:var(--muted)"><input type="checkbox" id="tr-signed" style="width:auto" onchange="changeTrendSource()" /> INT16</label>
+            <select id="tr-scale" style="width:86px" onchange="changeTrendSource()"><option value="1">×1</option><option value="0.1">×0.1</option><option value="0.01">×0.01</option></select>
+          </div>
+          <div style="font-size:11.5px;color:var(--muted);font-family:var(--mono)" id="tr-meta">Hover chart for values · Click channel below to show/hide</div>
+        </div>
+        <div class="tbl-wrap" style="margin-top:10px;max-height:200px">
+          <table><thead><tr><th>Show</th><th>Channel</th><th>Last</th><th>Min</th><th>Avg</th><th>Max</th><th>Samples</th></tr></thead><tbody id="tr-legend"></tbody></table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hdr">
+          <div class="card-title">📂 <span data-i18n="lbl_csv_viewer">Recorded CSV Files (datarecord/)</span></div>
+          <div class="row">
+            <button class="btn sm" onclick="refreshCsvList()">↻ Refresh</button>
+            <label class="btn sm primary" style="cursor:pointer">⬆ Upload Local CSV<input type="file" accept=".csv,text/csv" style="display:none" onchange="uploadLocalCsv(event)" /></label>
+          </div>
+        </div>
+        <div class="tbl-wrap" style="max-height:210px">
+          <table><thead><tr><th>Filename</th><th>Size</th><th>Modified</th><th>Actions</th></tr></thead><tbody id="csv-tbody"></tbody></table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 8. HARDWARE & NICS -->
+    <section class="panel" id="tab-hw">
+      <div class="card">
+        <div class="card-hdr">
+          <div class="card-title">🖥️ <span data-i18n="nav_hw">Hardware &amp; NICs</span></div>
+          <div class="row">
+            <div class="subtabs">
+              <button class="subtab active" onclick="openSub('hw','nic',this)">Network Cards</button>
+              <button class="subtab" onclick="openSub('hw','usb',this)">USB Ports &amp; COM</button>
+            </div>
+            <button class="btn sm primary" onclick="refreshHardware()">↻ Refresh</button>
+          </div>
+        </div>
+        <div class="subpane active" id="sub-hw-nic">
+          <div class="tbl-wrap" style="max-height:480px"><table><thead><tr><th>Interface</th><th>State</th><th>Type</th><th>MAC</th><th>Speed</th><th>IPv4</th><th>Gateway / DNS</th></tr></thead><tbody id="nic-tbody"></tbody></table></div>
+        </div>
+        <div class="subpane" id="sub-hw-usb">
+          <div class="tbl-wrap" style="max-height:480px"><table><thead><tr><th>Bus / Port</th><th>VID:PID</th><th>Class</th><th>Speed</th><th>Device</th><th>Endpoints (COM/tty)</th></tr></thead><tbody id="usb-tbody"></tbody></table></div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const COLORS=['#38bdf8','#34d399','#fbbf24','#f472b6','#f87171','#818cf8','#2dd4bf','#fb923c'];
+const I18N={
+  en:{
+    sec_network:'Network',sec_industrial:'Industrial & IoT',sec_web:'Web Protocols',sec_analytics:'Analytics & System',
+    nav_scan:'Network Scan',nav_ping:'Ping Monitor',nav_modbus:'Modbus TCP / RTU',nav_mqtt:'MQTT 3.1.1 / 5.0',
+    nav_bacnet:'BACnet/IP',nav_eip:'EtherNet/IP',
+    nav_rest:'REST API',nav_ws:'WebSocket',nav_trend:'Live Trend & CSV',nav_hw:'Hardware & NICs',
+    lbl_target:'Target IP / CIDR / Range',lbl_profile:'Port Profile',lbl_custom_ports:'Custom Ports (optional)',
+    lbl_timeout:'Timeout (s)',btn_start_scan:'Start Scan',btn_stop:'Stop',btn_start:'Start',btn_clear:'Clear',
+    lbl_discovered_hosts:'Discovered Hosts',lbl_host_detail:'Host Inspector',lbl_ip_host:'IP / Hostname',
+    lbl_count_zero:'Count (0 = Continuous)',lbl_interval:'Interval (s)',btn_open_trend:'Open in Live Trend',
+    btn_start_rec:'Start REC (CSV)',btn_stop_rec:'Stop REC',lbl_csv_viewer:'Recorded CSV Files (datarecord/)'
+  },
+  vi:{
+    sec_network:'Mạng & Quét IP',sec_industrial:'Công nghiệp & IoT',sec_web:'Giao thức Web',sec_analytics:'Phân tích & Phần cứng',
+    nav_scan:'Quét Mạng (LAN)',nav_ping:'Ping IP / Host',nav_modbus:'Modbus TCP / RTU',nav_mqtt:'MQTT 3.1.1 / 5.0',
+    nav_bacnet:'BACnet/IP (BMS)',nav_eip:'EtherNet/IP (CIP)',
+    nav_rest:'REST API',nav_ws:'WebSocket',nav_trend:'Đồ thị Trend & CSV',nav_hw:'Card Mạng & USB',
+    lbl_target:'Dải IP / CIDR / Range',lbl_profile:'Bộ cổng quét',lbl_custom_ports:'Cổng tùy chọn',
+    lbl_timeout:'Timeout (giây)',btn_start_scan:'Bắt đầu quét',btn_stop:'Dừng',btn_start:'Chạy',btn_clear:'Xóa',
+    lbl_discovered_hosts:'Thiết bị phát hiện',lbl_host_detail:'Chi tiết thiết bị',lbl_ip_host:'Địa chỉ IP / Hostname',
+    lbl_count_zero:'Số gói (0 = Liên tục)',lbl_interval:'Chu kỳ (giây)',btn_open_trend:'Mở đồ thị Live Trend',
+    btn_start_rec:'Ghi CSV (REC)',btn_stop_rec:'Dừng ghi CSV',lbl_csv_viewer:'Danh sách file CSV đã ghi (datarecord/)'
+  }
+};
+let curLang='en', curTab='scan', scanNodes=[], selHostIp=null, restRecords=[];
+let trendData=null, trendPaused=false, hiddenChannels=new Set(), localCsvOverride=null, hoverX=null;
+
+function esc(s){return String(s??'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));}
+function toast(msg,isErr=false){
+  const el=document.getElementById('toast');
+  el.textContent=msg;el.style.borderColor=isErr?'#f87171':'#38bdf8';
+  el.classList.add('show');clearTimeout(window._tmo);
+  window._tmo=setTimeout(()=>el.classList.remove('show'),3200);
+}
+async function getApi(url){
+  const r=await fetch(url);const d=await r.json();
+  if(!r.ok)throw new Error(d.error||'Request failed');return d;
+}
+async function postApi(url,body={}){
+  try{
+    const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const d=await r.json();
+    if(!r.ok)throw new Error(d.error||'Action failed');
+    return d;
+  }catch(e){toast(e.message,true);throw e;}
+}
+function setLang(l){
+  curLang=l==='vi'?'vi':'en';
+  document.getElementById('btn-lang-en').classList.toggle('active',curLang==='en');
+  document.getElementById('btn-lang-vi').classList.toggle('active',curLang==='vi');
+  const dict=I18N[curLang];
+  document.querySelectorAll('[data-i18n]').forEach(el=>{const k=el.getAttribute('data-i18n');if(dict[k])el.textContent=dict[k];});
+  postApi('/api/lang',{lang:curLang}).catch(()=>{});
+}
+function openTab(tab){
+  curTab=tab;
+  document.querySelectorAll('.panel').forEach(p=>p.classList.toggle('active',p.id==='tab-'+tab));
+  document.querySelectorAll('.nav-btn').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));
+  if(tab==='trend'){refreshTrend();refreshCsvList();setTimeout(drawTrendCanvas,50);}
+  if(tab==='hw'){refreshHardware();}
+}
+function openSub(group,name,btn){
+  btn.parentElement.querySelectorAll('.subtab').forEach(b=>b.classList.remove('active'));
+  btn.classList.add('active');
+  document.querySelectorAll(`[id^="sub-${group}-"]`).forEach(p=>p.classList.toggle('active',p.id===`sub-${group}-${name}`));
+}
+function toggleMbProto(p){
+  const isRtu=document.getElementById(p+'-proto').value==='rtu';
+  document.querySelectorAll('.'+p+'-tcp-f').forEach(e=>e.style.display=isRtu?'none':'flex');
+  document.querySelectorAll('.'+p+'-rtu-f').forEach(e=>e.style.display=isRtu?'flex':'none');
+}
+
+/* 1. Network Scan */
+async function startScan(){
+  const d=await postApi('/api/scan/start',{
+    target:document.getElementById('scan-target').value,
+    profile:document.getElementById('scan-profile').value,
+    ports:document.getElementById('scan-ports').value,
+    timeout:parseFloat(document.getElementById('scan-timeout').value||0.8),
+    snmp:document.getElementById('scan-snmp').checked
+  });
+  toast(`Scanning ${d.target} (${d.total_hosts} hosts)...`);
+}
+function renderScanTable(){
+  const q=(document.getElementById('scan-filter').value||'').toLowerCase();
+  const rows=scanNodes.filter(n=>!q||JSON.stringify(n).toLowerCase().includes(q));
+  document.getElementById('scan-count').textContent=rows.length;
+  document.getElementById('scan-tbody').innerHTML=rows.map(n=>{
+    const ports=(n.ports||[]).slice(0,6).map(p=>p.port).join(',');
+    const more=(n.ports||[]).length>6?`+${n.ports.length-6}`:'';
+    return `<tr style="cursor:pointer" onclick="selectHost('${esc(n.ip)}')">
+      <td><b>${esc(n.ip)}</b></td><td>${esc(n.primary_name||n.hostname||'-')}</td>
+      <td>${esc(n.mac||'-')}<br><span style="color:var(--muted);font-size:11px">${esc(n.vendor||'')}</span></td>
+      <td>${n.rtt_ms!=null?n.rtt_ms.toFixed(1)+'ms':'-'}</td>
+      <td>${esc(n.device_type||'-')}<br><span style="color:var(--muted);font-size:11px">${esc(n.os_guess||'')}</span></td>
+      <td>${esc(ports+more||'-')}</td></tr>`;
+  }).join('');
+}
+function selectHost(ip){
+  selHostIp=ip;
+  const n=scanNodes.find(x=>x.ip===ip);if(!n)return;
+  document.getElementById('scan-det-title').textContent=`Host: ${n.ip} (${n.primary_name||'-'})`;
+  document.getElementById('btn-deep').style.display='inline-flex';
+  document.getElementById('scan-detail').textContent=JSON.stringify(n,null,2);
+}
+async function deepInspectSelected(){
+  if(!selHostIp)return;
+  toast(`Deep inspecting ${selHostIp}...`);
+  const d=await postApi('/api/scan/deep',{ip:selHostIp});
+  if(d.node){document.getElementById('scan-detail').textContent=JSON.stringify(d.node,null,2);toast('Deep inspect complete');}
+}
+
+/* 2. Ping */
+async function startPing(){
+  await postApi('/api/ping/start',{
+    target:document.getElementById('ping-target').value,
+    count:parseInt(document.getElementById('ping-count').value||0,10),
+    interval:parseFloat(document.getElementById('ping-interval').value||1),
+    timeout:parseFloat(document.getElementById('ping-timeout').value||1)
+  });
+  toast('Ping started');
+}
+
+/* 3. Modbus */
+async function startMbPoll(){
+  await postApi('/api/modbus/poll/start',{
+    protocol:document.getElementById('mb-proto').value,
+    ip:document.getElementById('mb-ip').value,
+    port:parseInt(document.getElementById('mb-port').value||502,10),
+    com_port:document.getElementById('mb-com').value,
+    baudrate:parseInt(document.getElementById('mb-baud').value||9600,10),
+    unit_id:parseInt(document.getElementById('mb-unit').value||1,10),
+    fc:parseInt(document.getElementById('mb-fc').value||3,10),
+    address:parseInt(document.getElementById('mb-addr').value||0,10),
+    quantity:parseInt(document.getElementById('mb-qty').value||10,10),
+    count:parseInt(document.getElementById('mb-count').value||0,10),
+    interval:parseFloat(document.getElementById('mb-interval').value||1)
+  });
+  toast('Modbus polling started');
+}
+async function startMbScan(){
+  const p=document.getElementById('mbs-proto').value;
+  await postApi('/api/modbus/scan/start',{
+    protocol:p,target:document.getElementById('mbs-target').value,com_port:document.getElementById('mbs-target').value,
+    port:parseInt(document.getElementById('mbs-port').value||502,10),unit_spec:document.getElementById('mbs-units').value
+  });
+  toast('Modbus slave scan started');
+}
+function loadScannedSlave(ip,port,unit){
+  document.getElementById('mb-ip').value=ip;document.getElementById('mb-port').value=port;document.getElementById('mb-unit').value=unit;
+  openSub('modbus','poll',document.querySelector('#tab-modbus .subtab'));
+  toast(`Loaded ${ip}:${port} Unit ${unit} into Poller`);
+}
+async function startMbSim(){
+  const d=await postApi('/api/modbus/sim/start',{
+    protocol:document.getElementById('mbsim-proto').value,
+    bind_ip:document.getElementById('mbsim-bind').value,com_port:document.getElementById('mbsim-bind').value,
+    port:parseInt(document.getElementById('mbsim-port').value||1502,10),
+    unit_id:parseInt(document.getElementById('mbsim-unit').value||1,10),
+    pattern:document.getElementById('mbsim-pat').value,
+    min_val:parseInt(document.getElementById('mbsim-min').value||0,10),
+    max_val:parseInt(document.getElementById('mbsim-max').value||1000,10),
+    tick:parseFloat(document.getElementById('mbsim-tick').value||1)
+  });
+  toast(`Modbus Simulator running (${d.bound_address?d.bound_address.join(':'):'RTU'})`);
+}
+async function setMbSimVals(){
+  await postApi('/api/modbus/sim/set',{bank:'hr',spec:document.getElementById('mbsim-set').value});
+  toast('Updated Holding Registers');
+}
+
+/* 4. MQTT */
+async function connectMqtt(){
+  const d=await postApi('/api/mqtt/client/connect',{
+    host:document.getElementById('mqc-host').value,port:parseInt(document.getElementById('mqc-port').value||1883,10),
+    version:document.getElementById('mqc-ver').value,
+    topics:document.getElementById('mqc-topics').value,username:document.getElementById('mqc-user').value,password:document.getElementById('mqc-pass').value,
+    content_type:document.getElementById('mqc-pub-ct').value,user_properties:document.getElementById('mqc-pub-uprops').value
+  });
+  toast(`MQTT ${d.protocol_version||''} Client connected`);
+}
+async function publishMqtt(){
+  await postApi('/api/mqtt/client/publish',{
+    topic:document.getElementById('mqc-pub-topic').value,payload:document.getElementById('mqc-pub-payload').value,
+    content_type:document.getElementById('mqc-pub-ct').value,user_properties:document.getElementById('mqc-pub-uprops').value
+  });
+  toast('Published MQTT message');
+}
+async function toggleMqttAutoPub(){
+  const d=await postApi('/api/mqtt/client/autopub',{topic:document.getElementById('mqc-pub-topic').value,pattern:'json_sensor',interval:1.0});
+  toast(d.autopub_on?'Auto-Publish ON':'Auto-Publish OFF');
+}
+async function startMqttBroker(){
+  const d=await postApi('/api/mqtt/broker/start',{
+    bind_ip:document.getElementById('mqb-bind').value,port:parseInt(document.getElementById('mqb-port').value||1883,10),
+    allow_anonymous:document.getElementById('mqb-anon').value==='1',
+    username:document.getElementById('mqb-user').value,password:document.getElementById('mqb-pass').value
+  });
+  toast(`Mini MQTT Dual Broker (3.1.1+5.0) on ${d.bound_address.join(':')}`);
+}
+async function startMqttScan(){
+  await postApi('/api/mqtt/scan/start',{
+    target:document.getElementById('mqs-target').value,port:parseInt(document.getElementById('mqs-port').value||1883,10),
+    version:document.getElementById('mqs-ver').value,
+    timeout:parseFloat(document.getElementById('mqs-timeout').value||0.8)
+  });
+  toast('MQTT Broker scan started');
+}
+
+/* 4b. BACnet/IP */
+async function startBacScan(){
+  await postApi('/api/bacnet/scan/start',{
+    target:document.getElementById('bacs-target').value,port:parseInt(document.getElementById('bacs-port').value||47808,10),
+    timeout:parseFloat(document.getElementById('bacs-timeout').value||2.0),
+    low_limit:document.getElementById('bacs-low').value,high_limit:document.getElementById('bacs-high').value
+  });
+  toast('BACnet/IP Who-Is discovery started');
+}
+async function loadBacObjects(ip,port,devId){
+  const d=await postApi('/api/bacnet/objects',{ip,port,device_id:devId});
+  const rows=(d.objects||[]).map(o=>`<tr><td><b>${esc(o.key)}</b></td><td>${esc(o.object_name||'-')}</td><td>${esc(o.present_value??'-')}</td><td>${esc(o.units||'')}</td></tr>`).join('');
+  document.getElementById('bacs-objs').innerHTML=`<div class="card-title" style="margin-bottom:6px">Objects of Device ${devId} (${d.objects.length})</div><div class="tbl-wrap"><table><thead><tr><th>Object</th><th>Name</th><th>Present-Value</th><th>Units</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+function loadBacToPoll(ip,port){
+  document.getElementById('bacp-ip').value=ip;document.getElementById('bacp-port').value=port;
+  openSub('bac','poll',document.querySelectorAll('#tab-bacnet .subtab')[1]);
+}
+async function startBacPoll(){
+  await postApi('/api/bacnet/poll/start',{
+    ip:document.getElementById('bacp-ip').value,port:parseInt(document.getElementById('bacp-port').value||47808,10),
+    points:document.getElementById('bacp-pts').value,interval:parseFloat(document.getElementById('bacp-int').value||1.0)
+  });
+  toast('BACnet/IP polling started');
+}
+async function writeBacPoint(){
+  const d=await postApi('/api/bacnet/write',{
+    ip:document.getElementById('bacp-ip').value,port:parseInt(document.getElementById('bacp-port').value||47808,10),
+    point:document.getElementById('bacw-pt').value,value:document.getElementById('bacw-val').value,priority:document.getElementById('bacw-prio').value
+  });
+  toast(`WriteProperty ${d.point}=${d.value} OK (${d.rtt_ms}ms)`);
+}
+async function startBacSim(){
+  const d=await postApi('/api/bacnet/sim/start',{
+    bind_host:document.getElementById('bacsim-bind').value,port:parseInt(document.getElementById('bacsim-port').value||47808,10),
+    device_id:parseInt(document.getElementById('bacsim-id').value||1234,10),device_name:document.getElementById('bacsim-name').value,
+    pattern:document.getElementById('bacsim-pat').value
+  });
+  toast(`BACnet Simulator Dev ${d.device_id} listening on UDP :${d.port}`);
+}
+async function setBacSimPoint(){
+  await postApi('/api/bacnet/sim/set',{point:document.getElementById('bacsim-pt').value,value:document.getElementById('bacsim-val').value});
+  toast('Updated BACnet simulator point');
+}
+
+/* 4c. EtherNet/IP */
+async function startEipScan(){
+  await postApi('/api/eip/scan/start',{
+    target:document.getElementById('eips-target').value,port:parseInt(document.getElementById('eips-port').value||44818,10),
+    timeout:parseFloat(document.getElementById('eips-timeout').value||2.0)
+  });
+  toast('EtherNet/IP ListIdentity scan started');
+}
+function loadEipToPoll(ip,port){
+  document.getElementById('eipp-ip').value=ip;document.getElementById('eipp-port').value=port;
+  openSub('eip','poll',document.querySelectorAll('#tab-eip .subtab')[1]);
+}
+async function startEipPoll(){
+  await postApi('/api/eip/poll/start',{
+    ip:document.getElementById('eipp-ip').value,port:parseInt(document.getElementById('eipp-port').value||44818,10),
+    mode:document.getElementById('eipp-mode').value,targets:document.getElementById('eipp-targets').value,
+    slot:document.getElementById('eipp-slot').value,interval:parseFloat(document.getElementById('eipp-int').value||1.0)
+  });
+  toast('EtherNet/IP polling started');
+}
+async function writeEipTag(){
+  const d=await postApi('/api/eip/write',{
+    ip:document.getElementById('eipp-ip').value,port:parseInt(document.getElementById('eipp-port').value||44818,10),
+    tag:document.getElementById('eipw-tag').value,value:document.getElementById('eipw-val').value,
+    dtype:document.getElementById('eipw-type').value,slot:document.getElementById('eipp-slot').value
+  });
+  toast(`WriteTag ${d.tag}=${d.value} (${d.dtype}) OK`);
+}
+async function startEipSim(){
+  const d=await postApi('/api/eip/sim/start',{
+    bind_host:document.getElementById('eipsim-bind').value,port:parseInt(document.getElementById('eipsim-port').value||44818,10),
+    product_name:document.getElementById('eipsim-name').value,pattern:document.getElementById('eipsim-pat').value
+  });
+  toast(`EtherNet/IP PLC Sim listening on TCP+UDP :${d.port}`);
+}
+async function setEipSimTag(){
+  await postApi('/api/eip/sim/set',{tag:document.getElementById('eipsim-tag').value,value:document.getElementById('eipsim-val').value});
+  toast('Updated EtherNet/IP simulator tag');
+}
+
+/* 5. REST */
+async function sendRest(){
+  await postApi('/api/rest/client/start',{
+    method:document.getElementById('rc-method').value,url:document.getElementById('rc-url').value,
+    auth_type:document.getElementById('rc-auth').value,auth_token:document.getElementById('rc-token').value,
+    headers:document.getElementById('rc-headers').value,body:document.getElementById('rc-body').value,
+    count:parseInt(document.getElementById('rc-count').value||1,10),interval:parseFloat(document.getElementById('rc-interval').value||1)
+  });
+}
+function showRestRec(i){
+  const r=restRecords[i];if(!r)return;
+  let body=r.resp_body||'';
+  try{body=JSON.stringify(JSON.parse(body),null,2);}catch(_){}
+  document.getElementById('rc-preview').textContent=`${r.method} ${r.url}\nStatus: ${r.status_code||'ERR'} ${r.reason||r.error||''} (${r.rtt_ms||'-'} ms)\n\nHeaders:\n${JSON.stringify(r.resp_headers||{},null,2)}\n\nBody:\n${body}`;
+}
+async function startRestServer(){
+  const d=await postApi('/api/rest/server/start',{
+    bind_ip:document.getElementById('rs-bind').value,port:parseInt(document.getElementById('rs-port').value||8080,10),
+    path:document.getElementById('rs-path').value,pattern:document.getElementById('rs-pat').value,
+    status_code:parseInt(document.getElementById('rs-status').value||200,10),delay_ms:parseInt(document.getElementById('rs-delay').value||0,10)
+  });
+  toast(`Mock REST Server listening on http://${d.bound_address.join(':')}${d.path}`);
+}
+async function addRestRoute(){
+  await postApi('/api/rest/server/route',{path:document.getElementById('rs-rpath').value,body:document.getElementById('rs-rbody').value});
+  toast('Custom mock route added');
+}
+
+/* 6. WebSocket */
+async function startWsServer(){
+  const d=await postApi('/api/ws/server/start',{
+    bind_ip:document.getElementById('wss-bind').value,port:parseInt(document.getElementById('wss-port').value||8765,10),
+    path:document.getElementById('wss-path').value,reply_mode:document.getElementById('wss-reply').value,
+    pattern:document.getElementById('wss-pat').value,interval:parseFloat(document.getElementById('wss-int').value||1),
+    auto_push:document.getElementById('wss-auto').value==='1'
+  });
+  toast(`WebSocket Simulator listening on ws://${d.bound_address.join(':')}${d.path}`);
+}
+async function wsBroadcast(){
+  const d=await postApi('/api/ws/server/broadcast',{text:document.getElementById('wss-bcast').value});
+  toast(`Broadcast sent to ${d.sent_to} client(s)`);
+}
+async function connectWsClient(){
+  await postApi('/api/ws/client/connect',{url:document.getElementById('wsc-url').value});
+  toast('WebSocket Client connected');
+}
+async function sendWsClient(){
+  const inp=document.getElementById('wsc-send');
+  if(!inp.value)return;
+  await postApi('/api/ws/client/send',{text:inp.value});
+  inp.value='';
+}
+
+/* 7. Live Trend & CSV Canvas */
+async function jumpTrend(src){
+  localCsvOverride=null;
+  document.getElementById('tr-source').value=src;
+  openTab('trend');
+  await changeTrendSource();
+}
+async function changeTrendSource(){
+  localCsvOverride=null;hiddenChannels.clear();
+  const src=document.getElementById('tr-source').value;
+  trendData=await postApi('/api/trend/source',{
+    source:src,mb_signed:document.getElementById('tr-signed').checked,
+    mb_scale:parseFloat(document.getElementById('tr-scale').value||1)
+  });
+  renderTrendMetaAndLegend();drawTrendCanvas();
+}
+async function refreshTrend(){
+  if(localCsvOverride||trendPaused)return;
+  const win=document.getElementById('tr-win').value;
+  trendData=await getApi(`/api/trend/data?window=${win}`);
+  renderTrendMetaAndLegend();drawTrendCanvas();
+}
+async function toggleRecord(){
+  if(!trendData)return;
+  if(trendData.recording){
+    const d=await postApi('/api/trend/record/stop');
+    toast(`Saved ${d.rows} rows -> datarecord/${d.filename||''}`);
+    refreshCsvList();
+  }else{
+    const d=await postApi('/api/trend/record/start');
+    toast(`Recording CSV -> datarecord/${d.filename}`);
+  }
+  refreshTrend();
+}
+function toggleTrendPause(){
+  trendPaused=!trendPaused;
+  document.getElementById('btn-tr-pause').textContent=trendPaused?'▶ Resume':'⏸ Pause';
+}
+async function clearTrend(){
+  localCsvOverride=null;
+  await postApi('/api/trend/clear');
+  refreshTrend();
+}
+async function applyTrendFilter(){
+  await postApi('/api/trend/filter',{filter:document.getElementById('tr-filter').value});
+  refreshTrend();
+}
+async function refreshCsvList(){
+  const d=await getApi('/api/trend/csv/list');
+  document.getElementById('csv-tbody').innerHTML=(d.files||[]).map(f=>`<tr>
+    <td><b>${esc(f.name)}</b></td><td>${(f.size_bytes/1024).toFixed(1)} KB</td><td>${esc(f.mtime_str)}</td>
+    <td><button class="btn sm primary" onclick="loadServerCsv('${esc(f.name)}')">📈 Plot</button>
+    <a class="btn sm" style="text-decoration:none" href="/api/trend/csv/download?file=${encodeURIComponent(f.name)}">⬇ CSV</a></td></tr>`).join('')
+    ||`<tr><td colspan="4" style="color:var(--muted);text-align:center">No CSV files recorded in datarecord/ yet.</td></tr>`;
+}
+async function loadServerCsv(name){
+  localCsvOverride=null;hiddenChannels.clear();
+  document.getElementById('tr-win').value='0';
+  trendData=await postApi('/api/trend/csv/load',{file:name});
+  renderTrendMetaAndLegend();drawTrendCanvas();
+  toast(`Loaded ${name} (${trendData.total_samples} rows)`);
+}
+function uploadLocalCsv(ev){
+  const file=ev.target.files&&ev.target.files[0];if(!file)return;
+  const rd=new FileReader();
+  rd.onload=()=>{
+    const lines=String(rd.result||'').replace(/^\uFEFF/,'').split(/\r?\n/).filter(l=>l.trim());
+    if(lines.length<2){toast('Empty CSV file',true);return;}
+    const hdr=lines[0].split(',').map(s=>s.trim());
+    const skip=new Set(['timestamp','elapsed_sec','elapsed','time','date','seq','cycle','index']);
+    const cols=[];
+    hdr.forEach((h,i)=>{if(!skip.has(h.toLowerCase()))cols.push({i,name:h||('col_'+i),pts:[]});});
+    for(let r=1;r<lines.length;r++){
+      const cells=lines[r].split(',');
+      cols.forEach(c=>{const v=parseFloat((cells[c.i]||'').trim());if(!isNaN(v)&&isFinite(v))c.pts.push([r-1,v]);});
+    }
+    const valid=cols.filter(c=>c.pts.length>0).slice(0,8);
+    if(!valid.length){toast('No numeric columns found in CSV',true);return;}
+    localCsvOverride={
+      source:'csv',title:'Local CSV: '+file.name,is_playback:true,recording:false,total_samples:lines.length-1,
+      channels:valid.map(c=>{
+        const vs=c.pts.map(p=>p[1]);
+        return {name:c.name,enabled:true,count:vs.length,last:vs[vs.length-1],min:Math.min(...vs),avg:vs.reduce((a,b)=>a+b,0)/vs.length,max:Math.max(...vs),points:c.pts};
+      })
+    };
+    trendData=localCsvOverride;hiddenChannels.clear();
+    renderTrendMetaAndLegend();drawTrendCanvas();
+    toast(`Plotted local CSV ${file.name} (${valid.length} channels)`);
+  };
+  rd.readAsText(file);
+}
+function toggleChVis(name){
+  if(hiddenChannels.has(name))hiddenChannels.delete(name);else hiddenChannels.add(name);
+  renderTrendMetaAndLegend();drawTrendCanvas();
+}
+function renderTrendMetaAndLegend(){
+  if(!trendData)return;
+  document.getElementById('tr-title').textContent=trendData.title||'Live Trend';
+  const recBtn=document.getElementById('btn-rec');
+  if(trendData.recording){
+    recBtn.className='btn danger';
+    recBtn.innerHTML=`■ ${I18N[curLang].btn_stop_rec} (${trendData.record_rows} rows · ${trendData.record_elapsed_sec}s)`;
+  }else{
+    recBtn.className='btn warn';
+    recBtn.innerHTML=`● ${I18N[curLang].btn_start_rec}`;
+  }
+  const chs=trendData.channels||[];
+  document.getElementById('tr-legend').innerHTML=chs.map((c,i)=>{
+    const col=COLORS[i%COLORS.length];
+    const vis=!hiddenChannels.has(c.name)&&c.enabled;
+    return `<tr style="cursor:pointer;opacity:${vis?1:.45}" onclick="toggleChVis('${esc(c.name)}')">
+      <td><span style="display:inline-block;width:11px;height:11px;border-radius:50%;background:${vis?col:'#475569'}"></span></td>
+      <td><b>${esc(c.name)}</b></td>
+      <td>${c.last!=null?c.last.toFixed(2):'-'}</td><td>${c.min!=null?c.min.toFixed(2):'-'}</td>
+      <td>${c.avg!=null?c.avg.toFixed(2):'-'}</td><td>${c.max!=null?c.max.toFixed(2):'-'}</td>
+      <td>${c.count}</td></tr>`;
+  }).join('')||`<tr><td colspan="7" style="color:var(--muted);text-align:center">Waiting for numeric samples...</td></tr>`;
+}
+function traceSmoothPath(ctx,xy){
+  const n=xy.length;
+  ctx.moveTo(xy[0][0],xy[0][1]);
+  if(n===1)return;
+  if(n===2){ctx.lineTo(xy[1][0],xy[1][1]);return;}
+  // Monotone Cubic Hermite Spline (Fritsch-Carlson): passes EXACTLY through every data point with zero overshoot
+  const dx=[],m=[];
+  for(let i=0;i<n-1;i++){
+    const d=Math.max(1e-6,xy[i+1][0]-xy[i][0]);
+    dx.push(d);
+    m.push((xy[i+1][1]-xy[i][1])/d);
+  }
+  const t=new Array(n);
+  t[0]=m[0];
+  t[n-1]=m[n-2];
+  for(let i=1;i<n-1;i++){
+    if(m[i-1]*m[i]<=0){t[i]=0;}
+    else{
+      const w1=2*dx[i]+dx[i-1], w2=dx[i]+2*dx[i-1];
+      t[i]=(w1+w2)/(w1/m[i-1]+w2/m[i]);
+    }
+  }
+  for(let i=0;i<n-1;i++){
+    const h=dx[i]/3;
+    ctx.bezierCurveTo(
+      xy[i][0]+h, xy[i][1]+t[i]*h,
+      xy[i+1][0]-h, xy[i+1][1]-t[i+1]*h,
+      xy[i+1][0], xy[i+1][1]
+    );
+  }
+}
+function drawTrendCanvas(){
+  const cv=document.getElementById('trend-canvas');if(!cv)return;
+  const crect=cv.getBoundingClientRect();
+  const dpr=window.devicePixelRatio||1;
+  const W=Math.max(300,Math.round(crect.width||(cv.parentElement.clientWidth-20)));
+  const H=Math.max(180,Math.round(crect.height||(cv.parentElement.clientHeight-20)));
+  if(cv.width!==Math.floor(W*dpr)||cv.height!==Math.floor(H*dpr)){cv.width=Math.floor(W*dpr);cv.height=Math.floor(H*dpr);}
+  const ctx=cv.getContext('2d');ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.clearRect(0,0,W,H);
+
+  const pad={l:58,r:18,t:16,b:28}, pw=W-pad.l-pad.r, ph=H-pad.t-pad.b;
+  const chs=(trendData&&trendData.channels||[]).map((c,i)=>({...c,color:COLORS[i%COLORS.length]})).filter(c=>c.enabled&&!hiddenChannels.has(c.name)&&c.points&&c.points.length>0);
+
+  let yMin=0,yMax=100,maxN=0;
+  if(chs.length){
+    const vals=chs.flatMap(c=>c.points.map(p=>p[1]));
+    yMin=Math.min(...vals);yMax=Math.max(...vals);
+    if(Math.abs(yMax-yMin)<1e-9){const p=Math.max(1,Math.abs(yMin)*0.1);yMin-=p;yMax+=p;}
+    else{const p=(yMax-yMin)*0.08;yMin-=p;yMax+=p;}
+    maxN=Math.max(...chs.map(c=>c.points.length));
+  }
+  const ySpan=Math.max(1e-9,yMax-yMin);
+
+  // Horizontal grid + Y labels
+  ctx.font='11px var(--mono)';ctx.textAlign='right';ctx.textBaseline='middle';
+  for(let g=0;g<=4;g++){
+    const f=g/4, y=pad.t+f*ph, v=yMax-f*ySpan;
+    ctx.strokeStyle='rgba(56,189,248,0.10)';ctx.lineWidth=1;ctx.setLineDash([4,4]);
+    ctx.beginPath();ctx.moveTo(pad.l,y);ctx.lineTo(W-pad.r,y);ctx.stroke();
+    ctx.setLineDash([]);ctx.fillStyle='#8aa0c2';ctx.fillText(v.toFixed(Math.abs(v)>=100?1:2),pad.l-8,y);
+  }
+  ctx.strokeStyle='#273b63';ctx.beginPath();ctx.moveTo(pad.l,pad.t);ctx.lineTo(pad.l,pad.t+ph);ctx.lineTo(W-pad.r,pad.t+ph);ctx.stroke();
+
+  if(!chs.length){
+    ctx.fillStyle='#64748b';ctx.textAlign='center';ctx.font='13px var(--sans)';
+    ctx.fillText('Waiting for data... Start a protocol or open a CSV file below.',pad.l+pw/2,pad.t+ph/2);
+    document.getElementById('tr-tooltip').style.display='none';
+    return;
+  }
+
+  const style=document.getElementById('tr-style').value;
+  const seriesXY=chs.map(c=>{
+    const pts=c.points, n=pts.length;
+    const xy=pts.map((p,idx)=>[pad.l+(n>1?(idx/(n-1))*pw:pw), pad.t+(1-((p[1]-yMin)/ySpan))*ph]);
+    ctx.beginPath();
+    if((style==='smooth'||style==='area')&&xy.length>2){
+      traceSmoothPath(ctx,xy);
+    }else{
+      ctx.moveTo(xy[0][0],xy[0][1]);
+      for(let i=1;i<xy.length;i++)ctx.lineTo(xy[i][0],xy[i][1]);
+    }
+    ctx.strokeStyle=c.color;ctx.lineWidth=2.2;ctx.lineJoin='round';ctx.stroke();
+
+    if(style==='area'&&xy.length>1){
+      ctx.lineTo(xy[xy.length-1][0],pad.t+ph);ctx.lineTo(xy[0][0],pad.t+ph);ctx.closePath();
+      const grd=ctx.createLinearGradient(0,pad.t,0,pad.t+ph);
+      grd.addColorStop(0,c.color+'55');grd.addColorStop(1,c.color+'04');
+      ctx.fillStyle=grd;ctx.fill();
+    }
+    return {c,xy};
+  });
+
+  // Hover crosshair + snapped exact-point markers + tooltip
+  const tip=document.getElementById('tr-tooltip');
+  if(hoverX!==null&&hoverX>=pad.l-12&&hoverX<=W-pad.r+12&&maxN>0){
+    const ratio=Math.max(0,Math.min(1,(hoverX-pad.l)/pw));
+    const snapIdx=Math.round(ratio*(maxN-1));
+    const snapX=pad.l+(maxN>1?(snapIdx/(maxN-1))*pw:pw);
+    ctx.strokeStyle='rgba(226,232,240,0.38)';ctx.lineWidth=1;ctx.setLineDash([3,3]);
+    ctx.beginPath();ctx.moveTo(snapX,pad.t);ctx.lineTo(snapX,pad.t+ph);ctx.stroke();ctx.setLineDash([]);
+    let html=`<div style="color:#94a3b8;margin-bottom:4px">Sample #${snapIdx+1} / ${maxN}</div>`;
+    seriesXY.forEach(({c,xy})=>{
+      const idx=Math.min(c.points.length-1,Math.round(ratio*(c.points.length-1)));
+      const v=c.points[idx][1];
+      const ptX=xy[idx][0], ptY=xy[idx][1];
+      // Outer glow ring + exact anchor dot locked dead-center on curve
+      ctx.fillStyle=c.color+'38';ctx.beginPath();ctx.arc(ptX,ptY,8,0,Math.PI*2);ctx.fill();
+      ctx.fillStyle='#070e1c';ctx.beginPath();ctx.arc(ptX,ptY,5,0,Math.PI*2);ctx.fill();
+      ctx.fillStyle=c.color;ctx.beginPath();ctx.arc(ptX,ptY,3.6,0,Math.PI*2);ctx.fill();
+      html+=`<div style="display:flex;justify-content:space-between;gap:12px"><span style="color:${c.color}">● ${esc(c.name)}</span><b>${v.toFixed(2)}</b></div>`;
+    });
+    tip.innerHTML=html;tip.style.display='block';
+    const tipW=tip.offsetWidth||180;
+    const tipLeft=(snapX+16+tipW>W)?Math.max(pad.l,snapX-tipW-14):(snapX+14);
+    tip.style.left=tipLeft+'px';tip.style.top='16px';
+  }else{tip.style.display='none';}
+}
+document.getElementById('trend-canvas').addEventListener('mousemove',e=>{
+  const r=e.target.getBoundingClientRect();hoverX=e.clientX-r.left;drawTrendCanvas();
+});
+document.getElementById('trend-canvas').addEventListener('mouseleave',()=>{hoverX=null;drawTrendCanvas();});
+window.addEventListener('resize',()=>{if(curTab==='trend')drawTrendCanvas();});
+
+/* 8. Hardware */
+async function refreshHardware(){
+  try{
+    const ni=await getApi('/api/hardware/ifaces');
+    document.getElementById('nic-tbody').innerHTML=(ni.adapters||[]).map(a=>{
+      const st=String(a.oper_state||'unknown').toUpperCase();
+      const isUp=a.is_up===true||st==='UP';
+      const isDown=st==='DOWN'||st==='DORMANT'||st==='NOTPRESENT';
+      const cls=isUp?'b-ok':(isDown?'b-err':'b-warn');
+      return `<tr>
+      <td><b>${esc(a.name)}</b></td><td><span class="badge ${cls}">${esc(st)}</span></td>
+      <td>${esc(a.adapter_type||'-')}</td><td>${esc(a.mac||'-')}</td><td>${a.speed_mbps?a.speed_mbps+' Mbps':'-'}</td>
+      <td>${esc((a.ipv4||[]).join(', ')||'-')}</td><td>${esc(a.gateway||'-')}</td></tr>`;
+    }).join('');
+    const us=await getApi('/api/hardware/usb');
+    document.getElementById('usb-tbody').innerHTML=(us.devices||[]).map(d=>`<tr>
+      <td>B${esc(d.bus||'-')}:${esc(d.port_path||'-')}</td><td>${esc(d.vid_pid||'-')}</td><td>${esc(d.device_class||'-')}</td>
+      <td>${esc(d.speed_label||'-')}</td><td><b>${esc(d.display_name||'-')}</b></td><td>${esc((d.attached_nodes||[]).join(', ')||'-')}</td></tr>`).join('');
+  }catch(e){toast(e.message,true);}
+}
+
+/* Live Polling Loop */
+async function pollLoop(){
+  try{
+    const st=await getApi('/api/state');
+    document.getElementById('hdr-ver').textContent='v'+st.version;
+    if(st.interfaces&&st.interfaces.length){
+      document.getElementById('hdr-ip').textContent=st.interfaces[0].ip;
+      const box=document.getElementById('scan-subnets');
+      if(!box.dataset.loaded){
+        box.dataset.loaded='1';
+        if(!document.getElementById('scan-target').value)document.getElementById('scan-target').value=st.interfaces[0].cidr;
+        box.innerHTML=st.interfaces.slice(0,4).map(i=>`<span class="chip" onclick="document.getElementById('scan-target').value='${esc(i.cidr)}'">${esc(i.name)}: ${esc(i.cidr)}</span>`).join('');
+      }
+    }
+    const r=st.running||{};
+    document.getElementById('dot-scan').className='dot'+(r.scan?' on':'');
+    document.getElementById('dot-ping').className='dot'+(r.ping?' on':'');
+    document.getElementById('dot-modbus').className='dot'+((r.modbus_poll||r.modbus_scan||r.modbus_sim)?' on':'');
+    document.getElementById('dot-mqtt').className='dot'+((r.mqtt_scan||r.mqtt_client||r.mqtt_broker)?' on':'');
+    document.getElementById('dot-bacnet').className='dot'+((r.bacnet_scan||r.bacnet_poll||r.bacnet_sim)?' on':'');
+    document.getElementById('dot-eip').className='dot'+((r.eip_scan||r.eip_poll||r.eip_sim)?' on':'');
+    document.getElementById('dot-rest').className='dot'+((r.rest_client||r.rest_server)?' on':'');
+    document.getElementById('dot-ws').className='dot'+((r.ws_server||r.ws_client)?' on':'');
+    document.getElementById('dot-trend').className='dot'+(r.trend_recording?' rec':'');
+    document.getElementById('hdr-rec-pill').style.display=r.trend_recording?'flex':'none';
+
+    if(curTab==='scan'){
+      const s=await getApi('/api/scan/status');
+      scanNodes=s.nodes||[];renderScanTable();
+      const p=s.progress||{};const pct=p.total_hosts?Math.min(100,Math.round((p.probed_hosts/p.total_hosts)*100)):0;
+      document.getElementById('scan-bar').style.width=(s.scanning?pct:(scanNodes.length?100:0))+'%';
+      document.getElementById('scan-prog-txt').textContent=`Phase: ${(p.phase||'idle').toUpperCase()} | Probed: ${p.probed_hosts||0}/${p.total_hosts||0} | Alive: ${scanNodes.length}`;
+    }else if(curTab==='ping'){
+      const p=await getApi('/api/ping/status');
+      if(p.result){
+        const pr=p.result;
+        document.getElementById('pk-sr').textContent=`${pr.sent_count} / ${pr.received_count}`;
+        document.getElementById('pk-loss').textContent=`${(pr.loss_pct||0).toFixed(1)}%`;
+        document.getElementById('pk-min').textContent=pr.min_rtt_ms!=null?pr.min_rtt_ms+' ms':'-';
+        document.getElementById('pk-avg').textContent=pr.avg_rtt_ms!=null?pr.avg_rtt_ms+' ms':'-';
+        document.getElementById('pk-max').textContent=pr.max_rtt_ms!=null?pr.max_rtt_ms+' ms':'-';
+        document.getElementById('ping-tbody').innerHTML=(pr.samples||[]).slice(-40).reverse().map(s=>`<tr>
+          <td>#${s.seq}</td><td>${esc((s.timestamp||'').slice(11,19))}</td>
+          <td><span class="badge ${s.ok?'b-ok':'b-err'}">${s.ok?'REPLY':'TIMEOUT'}</span></td>
+          <td>${s.rtt_ms!=null?s.rtt_ms.toFixed(2):'-'}</td><td>${s.ttl??'-'}</td><td>${esc(s.error||'OK')}</td></tr>`).join('');
+      }
+    }else if(curTab==='modbus'){
+      const mp=await getApi('/api/modbus/poll/status');
+      document.getElementById('mb-poll-stat').textContent=mp.polling?'POLLING':'IDLE';
+      if(mp.result&&mp.result.samples&&mp.result.samples.length){
+        const last=mp.result.samples[mp.result.samples.length-1];
+        if(last.ok&&last.values){
+          document.getElementById('mb-reg-grid').innerHTML=last.values.map((v,i)=>{
+            const s16=v>=32768?v-65536:v;
+            return `<div class="reg-cell"><div class="a">ADDR ${mp.result.address+i}</div><div class="v">${v}</div><div class="h">i16:${s16} · 0x${v.toString(16).toUpperCase().padStart(4,'0')}</div></div>`;
+          }).join('');
+        }
+      }
+      const ms=await getApi('/api/modbus/scan/status');
+      document.getElementById('mbs-prog').textContent=`${ms.scanning?'SCANNING':'DONE'} | ${ms.progress.probed_count||0}/${ms.progress.total_probes||0} | Online: ${ms.result?ms.result.online_count:0}`;
+      if(ms.result){
+        document.getElementById('mbs-tbody').innerHTML=(ms.result.slaves||[]).map(sl=>{
+          const [ip,pt]=sl.target.includes(':')?sl.target.split(':'):[sl.target,'502'];
+          return `<tr><td>${esc(sl.target)}</td><td>${sl.unit_id}</td><td><span class="badge b-ok">${esc(sl.status)}</span></td><td>${sl.rtt_ms!=null?sl.rtt_ms+'ms':'-'}</td><td>${esc((sl.values||[]).join(','))}</td><td><button class="btn sm" onclick="loadScannedSlave('${esc(ip)}',${pt},${sl.unit_id})">Poll</button></td></tr>`;
+        }).join('');
+      }
+      const sim=await getApi('/api/modbus/sim/status');
+      const sb=document.getElementById('mbsim-stat');
+      sb.textContent=sim.running?`RUNNING ${sim.bound_address?sim.bound_address.join(':'):''} (${sim.request_count} reqs)`:'STOPPED';
+      sb.className='badge '+(sim.running?'b-ok':'b-warn');
+      document.getElementById('mbsim-grid').innerHTML=(sim.values||[]).map((v,i)=>`<div class="reg-cell"><div class="a">HR[${sim.start+i}]</div><div class="v">${v}</div><div class="h">0x${v.toString(16).toUpperCase().padStart(4,'0')}</div></div>`).join('');
+    }else if(curTab==='mqtt'){
+      const mc=await getApi('/api/mqtt/client/status');
+      const mb1=document.getElementById('mqc-stat');
+      mb1.textContent=mc.connected?`CONNECTED v${mc.protocol_version||''} ${mc.host}:${mc.port} (RX:${mc.rx_count} TX:${mc.tx_count})`:'DISCONNECTED';
+      mb1.className='badge '+(mc.connected?'b-ok':'b-warn');
+      document.getElementById('mqc-tbody').innerHTML=(mc.messages||[]).slice(-50).reverse().map(m=>{
+        const pr=m.properties&&Object.keys(m.properties).length?` <span style="color:var(--muted);font-size:11px">[${esc(JSON.stringify(m.properties))}]</span>`:'';
+        return `<tr><td>#${m.seq}</td><td><span class="badge b-info">v${esc(m.protocol_version||'3.1.1')}</span></td><td><span class="badge ${m.direction==='RX'?'b-ok':'b-info'}">${esc(m.direction)}</span></td><td>${esc((m.timestamp||'').slice(11,19))}</td><td>${esc(m.topic)}</td><td>${esc(m.payload_text)}${pr}</td></tr>`;
+      }).join('');
+      const brk=await getApi('/api/mqtt/broker/status');
+      const mb2=document.getElementById('mqb-stat');
+      mb2.textContent=brk.running?`LISTENING ${brk.bound_address.join(':')} (${brk.clients.length} clients)`:'STOPPED';
+      mb2.className='badge '+(brk.running?'b-ok':'b-warn');
+      document.getElementById('mqb-tbody').innerHTML=(brk.messages||[]).slice(-50).reverse().map(m=>`<tr><td>#${m.seq}</td><td>${esc((m.timestamp||'').slice(11,19))}</td><td>${esc(m.client_id||'-')}</td><td>${esc(m.topic)}</td><td>${esc(m.payload_text)}</td></tr>`).join('');
+      const mqs=await getApi('/api/mqtt/scan/status');
+      if(mqs.result){
+        document.getElementById('mqs-tbody').innerHTML=(mqs.result.brokers||[]).map(b=>{
+          const extra=b.sys_broker_version||(b.capabilities&&Object.keys(b.capabilities).length?JSON.stringify(b.capabilities):'')||b.note||'-';
+          return `<tr><td>${esc(b.target)}</td><td><span class="badge b-info">v${esc(b.protocol_version||'3.1.1')}</span></td><td><span class="badge ${b.auth_status==='anonymous'?'b-ok':'b-warn'}">${esc(b.auth_status)}</span></td><td>${b.rtt_ms!=null?b.rtt_ms+'ms':'-'}</td><td>${esc(extra)}</td></tr>`;
+        }).join('');
+      }
+    }else if(curTab==='bacnet'){
+      const bs=await getApi('/api/bacnet/scan/status');
+      document.getElementById('bacs-stat').textContent=bs.scanning?'SCANNING...':(bs.result?`FOUND ${bs.result.online_count}`:'IDLE');
+      if(bs.result){
+        document.getElementById('bacs-tbody').innerHTML=(bs.result.devices||[]).map(d=>`<tr>
+          <td><b>${d.device_id}</b></td><td>${esc(d.target)}</td><td>${esc(d.object_name||'-')}</td><td>${esc(d.vendor_name)}</td><td>${esc(d.model_name||'-')}</td><td>${d.rtt_ms!=null?d.rtt_ms+'ms':'-'}</td>
+          <td><button class="btn sm" onclick="loadBacObjects('${esc(d.ip)}',${d.port},${d.device_id})">Objects</button> <button class="btn sm primary" onclick="loadBacToPoll('${esc(d.ip)}',${d.port})">Poll</button></td></tr>`).join('');
+      }
+      const bp=await getApi('/api/bacnet/poll/status');
+      const bpEl=document.getElementById('bacp-stat');
+      bpEl.textContent=bp.polling?'POLLING':'IDLE';bpEl.className='badge '+(bp.polling?'b-ok':'b-warn');
+      if(bp.result&&bp.result.samples&&bp.result.samples.length){
+        const last=bp.result.samples[bp.result.samples.length-1];
+        document.getElementById('bacp-grid').innerHTML=Object.entries(last.values||{}).map(([k,v])=>`<div class="reg-cell"><div class="a">${esc(k)}</div><div class="v">${esc(v)}</div></div>`).join('');
+        document.getElementById('bacp-tbody').innerHTML=bp.result.samples.slice(-30).reverse().map(s=>`<tr><td>#${s.seq}</td><td>${esc(s.timestamp)}</td><td><span class="badge ${s.ok?'b-ok':'b-err'}">${s.ok?'OK':'ERR'}</span></td><td>${s.rtt_ms||'-'}ms</td><td>${esc(Object.entries(s.values||{}).map(([k,v])=>k+'='+v).join(', ')||s.error||'-')}</td></tr>`).join('');
+      }
+      const bsim=await getApi('/api/bacnet/sim/status');
+      const bsimEl=document.getElementById('bacsim-stat');
+      bsimEl.textContent=bsim.running?`RUNNING Dev ${bsim.device_id} :${bsim.port} (${bsim.requests||0} reqs)`:'STOPPED';
+      bsimEl.className='badge '+(bsim.running?'b-ok':'b-warn');
+      document.getElementById('bacsim-tbody').innerHTML=(bsim.points||[]).map(p=>`<tr><td><b>${esc(p.key)}</b></td><td>${esc(p.name)}</td><td><b>${esc(p.value)}</b></td><td>${esc(p.units||'')}</td><td>${p.active_priority?'Override P'+p.active_priority:(p.writable?'Writable':'Read-Only')}</td></tr>`).join('');
+    }else if(curTab==='eip'){
+      const es=await getApi('/api/eip/scan/status');
+      document.getElementById('eips-stat').textContent=es.scanning?'SCANNING...':(es.result?`FOUND ${es.result.online_count}`:'IDLE');
+      if(es.result){
+        document.getElementById('eips-tbody').innerHTML=(es.result.devices||[]).map(d=>`<tr>
+          <td><b>${esc(d.target)}</b></td><td>${esc(d.product_name||'-')}</td><td>${esc(d.vendor_name)}</td><td>${esc(d.device_type_name)}</td><td>${esc(d.revision)}</td><td><code>${esc(d.serial_hex)}</code></td>
+          <td><button class="btn sm primary" onclick="loadEipToPoll('${esc(d.ip)}',${d.port})">Poll</button></td></tr>`).join('');
+      }
+      const ep=await getApi('/api/eip/poll/status');
+      const epEl=document.getElementById('eipp-stat');
+      epEl.textContent=ep.polling?'POLLING':'IDLE';epEl.className='badge '+(ep.polling?'b-ok':'b-warn');
+      if(ep.result&&ep.result.samples&&ep.result.samples.length){
+        const last=ep.result.samples[ep.result.samples.length-1];
+        document.getElementById('eipp-grid').innerHTML=Object.entries(last.values||{}).map(([k,v])=>`<div class="reg-cell"><div class="a">${esc(k)}</div><div class="v">${esc(v)}</div></div>`).join('');
+        document.getElementById('eipp-tbody').innerHTML=ep.result.samples.slice(-30).reverse().map(s=>`<tr><td>#${s.seq}</td><td>${esc(s.timestamp)}</td><td><span class="badge ${s.ok?'b-ok':'b-err'}">${s.ok?'OK':'ERR'}</span></td><td>${s.rtt_ms||'-'}ms</td><td>${esc(Object.entries(s.values||{}).map(([k,v])=>k+'='+v).join(', ')||s.error||'-')}</td></tr>`).join('');
+      }
+      const esim=await getApi('/api/eip/sim/status');
+      const esimEl=document.getElementById('eipsim-stat');
+      esimEl.textContent=esim.running?`RUNNING ${esim.product_name} :${esim.port} (${esim.requests||0} reqs)`:'STOPPED';
+      esimEl.className='badge '+(esim.running?'b-ok':'b-warn');
+      document.getElementById('eipsim-tbody').innerHTML=(esim.tags||[]).map(t=>`<tr><td><b>${esc(t.name)}</b></td><td><span class="badge b-info">${esc(t.type)}</span></td><td><b>${esc(t.value)}</b></td></tr>`).join('');
+    }else if(curTab==='rest'){
+      const rc=await getApi('/api/rest/client/status');
+      restRecords=(rc.records||[]).slice().reverse();
+      document.getElementById('rc-tbody').innerHTML=restRecords.map((x,i)=>`<tr style="cursor:pointer" onclick="showRestRec(${i})"><td>#${x.seq}</td><td>${esc(x.method)}</td><td><span class="badge ${x.ok?'b-ok':'b-err'}">${x.status_code||'ERR'}</span></td><td>${x.rtt_ms!=null?x.rtt_ms+'ms':'-'}</td><td>${x.resp_size}B</td></tr>`).join('');
+      const rs=await getApi('/api/rest/server/status');
+      const rsb=document.getElementById('rs-stat');
+      rsb.textContent=rs.running?`LISTENING http://${rs.bound_address.join(':')}${rs.path} (${rs.request_count} reqs)`:'STOPPED';
+      rsb.className='badge '+(rs.running?'b-ok':'b-warn');
+      document.getElementById('rs-tbody').innerHTML=(rs.logs||[]).slice(-50).reverse().map(e=>`<tr><td>#${e.seq}</td><td>${esc((e.timestamp||'').slice(11,19))}</td><td>${esc(e.client_ip)}</td><td>${esc(e.method)}</td><td>${esc(e.path)}</td><td><span class="badge b-ok">${e.status_code}</span></td></tr>`).join('');
+    }else if(curTab==='ws'){
+      const wss=await getApi('/api/ws/server/status');
+      const wsb=document.getElementById('wss-stat');
+      wsb.textContent=wss.running?`LISTENING ws://${wss.bound_address.join(':')}${wss.path} (${wss.clients.length} clients)`:'STOPPED';
+      wsb.className='badge '+(wss.running?'b-ok':'b-warn');
+      document.getElementById('wss-tbody').innerHTML=(wss.messages||[]).slice(-50).reverse().map(m=>`<tr><td>#${m.seq}</td><td>${esc((m.timestamp||'').slice(11,19))}</td><td><span class="badge ${m.direction==='RX'?'b-ok':'b-info'}">${esc(m.direction)}</span></td><td>${esc(m.client_id||'-')}</td><td>${esc(m.payload_text)}</td></tr>`).join('');
+      const wsc=await getApi('/api/ws/client/status');
+      const wcb=document.getElementById('wsc-stat');
+      wcb.textContent=wsc.connected?`CONNECTED (RX:${wsc.rx_count} TX:${wsc.tx_count})`:'DISCONNECTED';
+      wcb.className='badge '+(wsc.connected?'b-ok':'b-warn');
+      document.getElementById('wsc-tbody').innerHTML=(wsc.messages||[]).slice(-50).reverse().map(m=>`<tr><td>#${m.seq}</td><td>${esc((m.timestamp||'').slice(11,19))}</td><td><span class="badge ${m.direction==='RX'?'b-ok':'b-info'}">${esc(m.direction)}</span></td><td>${m.payload_len}B</td><td>${esc(m.payload_text)}</td></tr>`).join('');
+    }else if(curTab==='trend'){
+      await refreshTrend();
+    }
+  }catch(_){}
+}
+
+(async()=>{
+  try{const st=await getApi('/api/state');setLang(st.lang||'en');}catch(_){}
+  await pollLoop();
+  setInterval(pollLoop,900);
+})();
+</script>
+</body>
+</html>
+"""
+
+# === web_server.py ===
+"""Zero-dependency HTTP/JSON Web UI backend server for GBScanner."""
+
+
+import http.server
+import json
+import os
+import threading
+import time
+import urllib.parse
+from typing import Any, Dict, List, Optional, Tuple
+
+
+
+
+
+
+
+
+class _WebReusableHTTPServer(http.server.ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+class GBScannerWebState:
+    """Thread-safe controller owning all live protocol sessions for the Web UI."""
+
+    def __init__(self, lang: str = "en", record_dir: str = DATARECORD_DIR) -> None:
+        self.lang: str = "vi" if str(lang).lower() == "vi" else "en"
+        self.record_dir: str = record_dir
+        self._lock = threading.RLock()
+
+        # 1. Network Scan
+        self.scanner = IPScanner()
+        self.scan_nodes: List[HostNode] = []
+        self.scan_progress = ScanProgress()
+        self.scanning = False
+        self.scan_target = ""
+        self.scan_error = ""
+        self.scan_thread: Optional[threading.Thread] = None
+
+        # 2. Ping
+        self.ping_result: Optional[PingResult] = None
+        self.ping_running = False
+        self.ping_cancel: Optional[threading.Event] = None
+        self.ping_thread: Optional[threading.Thread] = None
+        self.ping_error = ""
+
+        # 3. Modbus Poller / Scan / Sim
+        self.mb_result: Optional[ModbusPollResult] = None
+        self.mb_polling = False
+        self.mb_cancel: Optional[threading.Event] = None
+        self.mb_thread: Optional[threading.Thread] = None
+        self.mb_error = ""
+
+        self.mb_scan_result: Optional[ModbusSlaveScanResult] = None
+        self.mb_scan_progress = ModbusSlaveScanProgress()
+        self.mb_scanning = False
+        self.mb_scan_cancel: Optional[threading.Event] = None
+        self.mb_scan_thread: Optional[threading.Thread] = None
+        self.mb_scan_error = ""
+
+        self.mb_sim_store = ModbusDataStore()
+        self.mb_sim_generator: Optional[ModbusValueGenerator] = None
+        self.mb_sim_server: Optional[Any] = None
+        self.mb_sim_proto = "tcp"
+        self.mb_sim_unit = 1
+        self.mb_sim_pattern = "static"
+
+        # 4. MQTT Scan / Client / Broker
+        self.mqtt_scan_result: Optional[MqttBrokerScanResult] = None
+        self.mqtt_scan_progress = MqttScanProgress()
+        self.mqtt_scanning = False
+        self.mqtt_scan_cancel: Optional[threading.Event] = None
+        self.mqtt_scan_thread: Optional[threading.Thread] = None
+        self.mqtt_scan_error = ""
+
+        self.mqtt_client: Optional[MqttClient] = None
+        self.mqtt_autopub: Optional[MqttAutoPublisher] = None
+        self.mqtt_autopub_on = False
+        self.mqtt_broker: Optional[MiniMqttBroker] = None
+
+        # 5. REST Client / Mock Server
+        self.rest_records: List[RestCallRecord] = []
+        self.rest_running = False
+        self.rest_cancel: Optional[threading.Event] = None
+        self.rest_thread: Optional[threading.Thread] = None
+        self.rest_error = ""
+        self.rest_server: Optional[MockRestServer] = None
+
+        # 6. WebSocket Server / Client
+        self.ws_server: Optional[WebSocketSimServer] = None
+        self.ws_client: Optional[WebSocketClient] = None
+
+        # 6b. BACnet/IP
+        self.bac_scan_result: Optional[BacnetScanResult] = None
+        self.bac_scanning = False
+        self.bac_scan_cancel: Optional[threading.Event] = None
+        self.bac_scan_thread: Optional[threading.Thread] = None
+        self.bac_scan_error = ""
+        self.bac_poll_result: Optional[BacnetPollResult] = None
+        self.bac_polling = False
+        self.bac_poll_cancel: Optional[threading.Event] = None
+        self.bac_poll_thread: Optional[threading.Thread] = None
+        self.bac_poll_error = ""
+        self.bac_sim_device: Optional[BacnetSimDevice] = None
+
+        # 6c. EtherNet/IP
+        self.eip_scan_result: Optional[EipScanResult] = None
+        self.eip_scanning = False
+        self.eip_scan_cancel: Optional[threading.Event] = None
+        self.eip_scan_thread: Optional[threading.Thread] = None
+        self.eip_scan_error = ""
+        self.eip_poll_result: Optional[EipPollResult] = None
+        self.eip_polling = False
+        self.eip_poll_cancel: Optional[threading.Event] = None
+        self.eip_poll_thread: Optional[threading.Thread] = None
+        self.eip_poll_error = ""
+        self.eip_sim_device: Optional[EipSimDevice] = None
+
+        # 7. Live Trend & CSV Recorder
+        self.trend_source: str = "modbus"
+        self.trend_session: TrendSession = TrendSession(
+            protocol="modbus",
+            title="Live Trend (Modbus)",
+            window_size=120,
+            max_channels=8,
+            record_dir=self.record_dir,
+        )
+        self.trend_mb_signed: bool = False
+        self.trend_mb_scale: float = 1.0
+        self._last_sim_sample_ts: float = 0.0
+
+    # --- Overview ---
+
+    def overview(self) -> Dict[str, Any]:
+        ifaces = detect_local_interfaces(include_loopback=False)
+        return {
+            "app_name": __app_name__,
+            "version": __version__,
+            "lang": self.lang,
+            "record_dir": os.path.abspath(self.record_dir),
+            "interfaces": [dict(i.__dict__) for i in ifaces],
+            "serial_ports": list_serial_ports(),
+            "running": {
+                "scan": self.scanning,
+                "ping": self.ping_running,
+                "modbus_poll": self.mb_polling,
+                "modbus_scan": self.mb_scanning,
+                "modbus_sim": bool(self.mb_sim_server and self.mb_sim_server.is_running),
+                "mqtt_scan": self.mqtt_scanning,
+                "mqtt_client": bool(self.mqtt_client and self.mqtt_client.is_connected),
+                "mqtt_broker": bool(self.mqtt_broker and self.mqtt_broker.is_running),
+                "rest_client": self.rest_running,
+                "rest_server": bool(self.rest_server and self.rest_server.is_running),
+                "ws_server": bool(self.ws_server and self.ws_server.is_running),
+                "ws_client": bool(self.ws_client and self.ws_client.is_connected),
+                "bacnet_scan": self.bac_scanning,
+                "bacnet_poll": self.bac_polling,
+                "bacnet_sim": bool(self.bac_sim_device and self.bac_sim_device.is_running),
+                "eip_scan": self.eip_scanning,
+                "eip_poll": self.eip_polling,
+                "eip_sim": bool(self.eip_sim_device and self.eip_sim_device.is_running),
+                "trend_recording": self.trend_session.is_recording,
+            },
+        }
+
+    def stop_all(self) -> None:
+        if self.trend_session.is_recording:
+            self.trend_session.stop_record()
+        self.scanner.cancel()
+        self.stop_ping()
+        self.stop_modbus_poll()
+        self.stop_modbus_scan()
+        self.stop_modbus_sim()
+        self.stop_mqtt_scan()
+        self.disconnect_mqtt_client()
+        self.stop_mqtt_broker()
+        self.stop_rest_client()
+        self.stop_rest_server()
+        self.stop_ws_server()
+        self.disconnect_ws_client()
+        self.stop_bacnet_scan()
+        self.stop_bacnet_poll()
+        self.stop_bacnet_sim()
+        self.stop_eip_scan()
+        self.stop_eip_poll()
+        self.stop_eip_sim()
+
+    # --- Trend ingestion helpers ---
+
+    def _trend_feed(self, source: str, values: Dict[str, float], ts_iso: Optional[str] = None) -> None:
+        with self._lock:
+            if self.trend_source == source and not self.trend_session.is_playback and values:
+                self.trend_session.add_sample(values, timestamp_iso=ts_iso)
+
+    def _decode_mb(self, val: int, is_coil: bool) -> float:
+        if is_coil:
+            return 1.0 if val else 0.0
+        v = to_signed_16(val) if self.trend_mb_signed else val
+        return round(v * self.trend_mb_scale, 4)
+
+    def select_trend_source(self, source: str, signed: Optional[bool] = None, scale: Optional[float] = None) -> Dict[str, Any]:
+        with self._lock:
+            if signed is not None:
+                self.trend_mb_signed = bool(signed)
+            if scale is not None and scale > 0:
+                self.trend_mb_scale = float(scale)
+            if self.trend_session.is_recording and source != self.trend_source:
+                self.trend_session.stop_record()
+
+            self.trend_source = source
+            self.trend_session = TrendSession(
+                protocol=source,
+                title=f"Live Trend ({source.upper()})",
+                window_size=120,
+                max_channels=8,
+                record_dir=self.record_dir,
+            )
+            self._backfill_trend(source)
+        return self.get_trend_data()
+
+    def _backfill_trend(self, source: str) -> None:
+        base_m = time.monotonic()
+        ts = self.trend_session
+        if source == "ping" and self.ping_result:
+            samples = list(self.ping_result.samples)
+            for idx, s in enumerate(samples):
+                if s.ok and s.rtt_ms is not None:
+                    ts.add_sample({"RTT (ms)": float(s.rtt_ms)}, timestamp_iso=s.timestamp, mono_ts=base_m - (len(samples) - 1 - idx))
+        elif source == "modbus" and self.mb_result:
+            res = self.mb_result
+            pref = {1: "CO", 2: "DI", 3: "HR", 4: "IR"}.get(res.function_code, "REG")
+            is_coil = res.function_code in (1, 2)
+            for idx, s in enumerate(res.samples):
+                if s.ok and s.values:
+                    vals = {f"{pref}[{res.address + i}]": self._decode_mb(v, is_coil) for i, v in enumerate(s.values[:8])}
+                    ts.add_sample(vals, timestamp_iso=s.timestamp, mono_ts=base_m - (len(res.samples) - 1 - idx))
+        elif source == "modbus_sim":
+            self._sample_mb_sim_into_trend(force=True)
+        elif source == "mqtt_client" and self.mqtt_client:
+            msgs = [m for m in self.mqtt_client.get_messages(300) if m.direction == "RX"]
+            for idx, m in enumerate(msgs):
+                fields = extract_numeric_fields(m.payload_text, prefix=m.topic)
+                if fields:
+                    ts.add_sample(dict(fields), timestamp_iso=m.timestamp, mono_ts=base_m - (len(msgs) - 1 - idx) * 0.2)
+        elif source == "mqtt_broker" and self.mqtt_broker:
+            msgs = self.mqtt_broker.get_messages(300)
+            for idx, m in enumerate(msgs):
+                fields = extract_numeric_fields(m.payload_text, prefix=m.topic)
+                if fields:
+                    ts.add_sample(dict(fields), timestamp_iso=m.timestamp, mono_ts=base_m - (len(msgs) - 1 - idx) * 0.2)
+        elif source == "rest_client":
+            recs = list(self.rest_records)
+            for idx, r in enumerate(recs):
+                vals: Dict[str, float] = {}
+                if r.rtt_ms is not None:
+                    vals["RTT (ms)"] = float(r.rtt_ms)
+                for k, v in extract_numeric_fields(r.resp_body):
+                    vals[k] = v
+                if vals:
+                    ts.add_sample(vals, timestamp_iso=r.timestamp, mono_ts=base_m - (len(recs) - 1 - idx))
+        elif source == "rest_server" and self.rest_server:
+            logs = self.rest_server.get_logs(200)
+            for idx, e in enumerate(logs):
+                vals = dict(extract_numeric_fields(e.req_body))
+                vals["resp_size (B)"] = float(e.resp_size)
+                ts.add_sample(vals, timestamp_iso=e.timestamp, mono_ts=base_m - (len(logs) - 1 - idx) * 0.5)
+        elif source == "ws_client" and self.ws_client:
+            msgs = [m for m in self.ws_client.get_messages(300) if m.direction == "RX"]
+            for idx, m in enumerate(msgs):
+                fields = extract_numeric_fields(m.payload_text)
+                if fields:
+                    ts.add_sample(dict(fields), timestamp_iso=m.timestamp, mono_ts=base_m - (len(msgs) - 1 - idx) * 0.2)
+        elif source == "ws_server" and self.ws_server:
+            msgs = self.ws_server.get_messages(300)
+            for idx, m in enumerate(msgs):
+                fields = extract_numeric_fields(m.payload_text)
+                if fields:
+                    ts.add_sample(dict(fields), timestamp_iso=m.timestamp, mono_ts=base_m - (len(msgs) - 1 - idx) * 0.2)
+        elif source == "bacnet" and self.bac_poll_result:
+            samples = list(self.bac_poll_result.samples)
+            for idx, s in enumerate(samples):
+                vals = {k: float(v) for k, v in s.values.items() if isinstance(v, (int, float))}
+                if vals:
+                    ts.add_sample(vals, timestamp_iso=s.timestamp, mono_ts=base_m - (len(samples) - 1 - idx))
+        elif source == "bacnet_sim" and self.bac_sim_device:
+            vals = self.bac_sim_device.get_numeric_snapshot()
+            if vals:
+                ts.add_sample(vals)
+        elif source == "eip" and self.eip_poll_result:
+            samples = list(self.eip_poll_result.samples)
+            for idx, s in enumerate(samples):
+                vals = {k: float(v) for k, v in s.values.items() if isinstance(v, (int, float))}
+                if vals:
+                    ts.add_sample(vals, timestamp_iso=s.timestamp, mono_ts=base_m - (len(samples) - 1 - idx))
+        elif source == "eip_sim" and self.eip_sim_device:
+            vals = self.eip_sim_device.get_numeric_snapshot()
+            if vals:
+                ts.add_sample(vals)
+
+    def _sample_mb_sim_into_trend(self, force: bool = False) -> None:
+        now = time.monotonic()
+        if not force and (now - self._last_sim_sample_ts) < 0.35:
+            return
+        self._last_sim_sample_ts = now
+        raw = self.mb_sim_store.get_bank("hr", 0, 8)
+        vals = {f"HR[{i}]": self._decode_mb(v, False) for i, v in enumerate(raw)}
+        self._trend_feed("modbus_sim", vals)
+
+    def get_trend_data(self, window: Optional[int] = None) -> Dict[str, Any]:
+        with self._lock:
+            if self.trend_source == "modbus_sim" and not self.trend_session.is_playback:
+                self._sample_mb_sim_into_trend(force=False)
+            elif self.trend_source == "bacnet_sim" and self.bac_sim_device and not self.trend_session.is_playback:
+                now = time.monotonic()
+                if (now - self._last_sim_sample_ts) >= 0.35:
+                    self._last_sim_sample_ts = now
+                    vals = self.bac_sim_device.get_numeric_snapshot()
+                    if vals:
+                        self._trend_feed("bacnet_sim", vals)
+            elif self.trend_source == "eip_sim" and self.eip_sim_device and not self.trend_session.is_playback:
+                now = time.monotonic()
+                if (now - self._last_sim_sample_ts) >= 0.35:
+                    self._last_sim_sample_ts = now
+                    vals = self.eip_sim_device.get_numeric_snapshot()
+                    if vals:
+                        self._trend_feed("eip_sim", vals)
+            ts = self.trend_session
+            win = ts.window_size if window is None else max(0, int(window))
+            channels_out = []
+            for ch in ts.get_channels():
+                pts, s_i, e_i, tot = ch.visible_slice(window=win, offset=0)
+                lv, mn, av, mx = ch.stats(window=win, offset=0)
+                t0 = pts[0][0] if pts else 0.0
+                channels_out.append(
+                    {
+                        "name": ch.name,
+                        "enabled": ch.enabled,
+                        "count": tot,
+                        "last": lv,
+                        "min": mn,
+                        "avg": av,
+                        "max": mx,
+                        "points": [[round(t - t0, 3), v] for t, v in pts],
+                    }
+                )
+            return {
+                "source": self.trend_source,
+                "title": ts.title,
+                "is_playback": ts.is_playback,
+                "source_csv_path": ts.source_csv_path,
+                "recording": ts.is_recording,
+                "record_filepath": ts.record_filepath,
+                "record_filename": os.path.basename(ts.record_filepath) if ts.record_filepath else None,
+                "record_rows": ts.record_rows,
+                "record_elapsed_sec": round(ts.record_elapsed_sec, 1),
+                "total_samples": ts.total_samples,
+                "filter": list(ts.channel_filter),
+                "mb_signed": self.trend_mb_signed,
+                "mb_scale": self.trend_mb_scale,
+                "channels": channels_out,
+            }
+
+    # --- 1. Network Scan ---
+
+    def start_scan(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        target = (payload.get("target") or "").strip()
+        if not target:
+            ifaces = detect_local_interfaces(include_loopback=False)
+            target = ifaces[0].cidr if ifaces else "192.168.1.0/24"
+        profile = (payload.get("profile") or "standard").strip().lower()
+        if profile not in PORT_PRESETS:
+            profile = "standard"
+        ports_raw = (payload.get("ports") or "").strip()
+        ports = parse_ports_spec(ports_raw) if ports_raw else list(PORT_PRESETS[profile])
+        resolved = parse_target_spec(target, max_hosts=4096)
+        timeout = max(0.15, float(payload.get("timeout", 0.8)))
+        workers = max(1, min(256, int(payload.get("workers", 96))))
+        do_snmp = bool(payload.get("snmp", False))
+
+        self.scanner.cancel()
+        if self.scan_thread and self.scan_thread.is_alive():
+            self.scan_thread.join(timeout=1.0)
+
+        with self._lock:
+            self.scan_target = target
+            self.scan_nodes = []
+            self.scan_error = ""
+            self.scan_progress = ScanProgress(phase="starting", total_hosts=len(resolved))
+            self.scanning = True
+
+        cfg = ScanConfig(
+            target_spec=target,
+            ports=ports,
+            profile_name="custom" if ports_raw else profile,
+            timeout=timeout,
+            ping_timeout=timeout,
+            workers=workers,
+            do_snmp=do_snmp,
+        )
+
+        def _on_prog(p: ScanProgress) -> None:
+            with self._lock:
+                self.scan_progress = ScanProgress(**p.__dict__)
+
+        def _on_node(node: HostNode) -> None:
+            with self._lock:
+                for i, cur in enumerate(self.scan_nodes):
+                    if cur.ip == node.ip:
+                        self.scan_nodes[i] = node
+                        break
+                else:
+                    self.scan_nodes.append(node)
+
+        def _worker() -> None:
+            try:
+                res = self.scanner.scan(cfg, on_progress=_on_prog, on_node_update=_on_node)
+                with self._lock:
+                    self.scan_nodes = res
+            except Exception as exc:
+                with self._lock:
+                    self.scan_error = str(exc)
+            finally:
+                with self._lock:
+                    self.scanning = False
+
+        self.scan_thread = threading.Thread(target=_worker, daemon=True)
+        self.scan_thread.start()
+        return {"ok": True, "target": target, "total_hosts": len(resolved)}
+
+    def deep_inspect(self, ip: str) -> Dict[str, Any]:
+        with self._lock:
+            node = next((n for n in self.scan_nodes if n.ip == ip), None)
+        if node is None:
+            raise ValueError(f"Host '{ip}' not found in current scan.")
+        updated = self.scanner.deep_inspect_host(node, timeout=0.8)
+        with self._lock:
+            for i, cur in enumerate(self.scan_nodes):
+                if cur.ip == updated.ip:
+                    self.scan_nodes[i] = updated
+                    break
+        return {"ok": True, "node": updated.to_dict()}
+
+    def get_scan_status(self) -> Dict[str, Any]:
+        with self._lock:
+            nodes = sorted(self.scan_nodes, key=lambda n: n.ip_int)
+            return {
+                "scanning": self.scanning,
+                "target": self.scan_target,
+                "error": self.scan_error,
+                "progress": self.scan_progress.__dict__,
+                "nodes": [n.to_dict() for n in nodes],
+            }
+
+    # --- 2. Ping ---
+
+    def stop_ping(self) -> None:
+        if self.ping_cancel:
+            self.ping_cancel.set()
+        if self.ping_thread and self.ping_thread.is_alive():
+            self.ping_thread.join(timeout=1.0)
+        with self._lock:
+            self.ping_running = False
+
+    def start_ping(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        target = (payload.get("target") or "").strip()
+        resolved_ip = resolve_ping_target(target)
+        count = max(0, int(payload.get("count", 0)))
+        interval = max(0.0, float(payload.get("interval", 1.0)))
+        timeout = max(0.2, float(payload.get("timeout", 1.0)))
+
+        self.stop_ping()
+        cancel_ev = threading.Event()
+        self.ping_cancel = cancel_ev
+        init_res = PingResult(target=target, resolved_ip=resolved_ip, count=count, interval_sec=interval, timeout_sec=timeout)
+        with self._lock:
+            self.ping_result = init_res
+            self.ping_error = ""
+            self.ping_running = True
+
+        def _on_sample(s: PingSample) -> None:
+            with self._lock:
+                if self.ping_result:
+                    self.ping_result.samples.append(s)
+            if s.ok and s.rtt_ms is not None:
+                self._trend_feed("ping", {"RTT (ms)": float(s.rtt_ms)}, ts_iso=s.timestamp)
+
+        def _worker() -> None:
+            try:
+                res = run_ping_session(target=target, count=count, interval=interval, timeout=timeout, on_sample=_on_sample, cancel_event=cancel_ev)
+                with self._lock:
+                    self.ping_result = res
+            except Exception as exc:
+                with self._lock:
+                    self.ping_error = str(exc)
+            finally:
+                with self._lock:
+                    self.ping_running = False
+
+        self.ping_thread = threading.Thread(target=_worker, daemon=True)
+        self.ping_thread.start()
+        return {"ok": True, "target": target, "resolved_ip": resolved_ip}
+
+    def get_ping_status(self) -> Dict[str, Any]:
+        with self._lock:
+            res = self.ping_result
+            return {
+                "running": self.ping_running,
+                "error": self.ping_error,
+                "result": res.to_dict() if res else None,
+            }
+
+    # --- 3. Modbus Poller / Scan / Simulator ---
+
+    def stop_modbus_poll(self) -> None:
+        if self.mb_cancel:
+            self.mb_cancel.set()
+        if self.mb_thread and self.mb_thread.is_alive():
+            self.mb_thread.join(timeout=1.0)
+        with self._lock:
+            self.mb_polling = False
+
+    def start_modbus_poll(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        proto = (payload.get("protocol") or "tcp").strip().lower()
+        fc = int(payload.get("fc", 3))
+        addr = int(payload.get("address", 0))
+        qty = int(payload.get("quantity", 10))
+        unit = int(payload.get("unit_id", 1))
+        count = int(payload.get("count", 0))
+        interval = float(payload.get("interval", 1.0))
+        timeout = max(0.2, float(payload.get("timeout", 1.0)))
+
+        self.stop_modbus_poll()
+        cancel_ev = threading.Event()
+        self.mb_cancel = cancel_ev
+
+        if proto == "tcp":
+            ip = (payload.get("ip") or "127.0.0.1").strip()
+            port = int(payload.get("port", 502))
+            tgt_label = f"{ip}:{port}"
+            serial_p = None
+        else:
+            com = (payload.get("com_port") or "").strip()
+            baud = int(payload.get("baudrate", 9600))
+            bytesize = int(payload.get("bytesize", 8))
+            parity = (payload.get("parity") or "N").strip().upper()
+            stopbits = int(payload.get("stopbits", 1))
+            tgt_label = com
+            serial_p = {"baudrate": baud, "bytesize": bytesize, "parity": parity, "stopbits": stopbits}
+
+        init_res = ModbusPollResult(
+            protocol="modbus_tcp" if proto == "tcp" else "modbus_rtu",
+            target=tgt_label,
+            unit_id=unit,
+            function_code=fc,
+            function_name=MODBUS_FUNCTIONS.get(fc, f"FC {fc}"),
+            address=addr,
+            quantity=qty,
+            count=count,
+            interval_sec=interval,
+            timeout_sec=timeout,
+            serial_params=serial_p,
+        )
+        with self._lock:
+            self.mb_result = init_res
+            self.mb_error = ""
+            self.mb_polling = True
+
+        pref = {1: "CO", 2: "DI", 3: "HR", 4: "IR"}.get(fc, "REG")
+        is_coil = fc in (1, 2)
+
+        def _on_sample(s: ModbusPollSample) -> None:
+            with self._lock:
+                if self.mb_result:
+                    self.mb_result.samples.append(s)
+            if s.ok and s.values:
+                vals = {f"{pref}[{addr + i}]": self._decode_mb(v, is_coil) for i, v in enumerate(s.values[:8])}
+                self._trend_feed("modbus", vals, ts_iso=s.timestamp)
+
+        def _worker() -> None:
+            try:
+                if proto == "tcp":
+                    res = poll_modbus_tcp(ip=ip, port=port, unit_id=unit, function_code=fc, address=addr, quantity=qty, count=count, interval=interval, timeout=timeout, on_sample=_on_sample, cancel_event=cancel_ev)
+                else:
+                    res = poll_modbus_rtu(com_port=com, baudrate=baud, bytesize=bytesize, parity=parity, stopbits=stopbits, unit_id=unit, function_code=fc, address=addr, quantity=qty, count=count, interval=interval, timeout=timeout, on_sample=_on_sample, cancel_event=cancel_ev)
+                with self._lock:
+                    self.mb_result = res
+            except Exception as exc:
+                with self._lock:
+                    self.mb_error = str(exc)
+            finally:
+                with self._lock:
+                    self.mb_polling = False
+
+        self.mb_thread = threading.Thread(target=_worker, daemon=True)
+        self.mb_thread.start()
+        return {"ok": True, "target": tgt_label}
+
+    def get_modbus_poll_status(self) -> Dict[str, Any]:
+        with self._lock:
+            res = self.mb_result
+            if not res:
+                return {"polling": self.mb_polling, "error": self.mb_error, "result": None}
+            d = res.to_dict()
+            # Keep payload light for fast polling (last 80 samples)
+            d["samples"] = d["samples"][-80:]
+            return {"polling": self.mb_polling, "error": self.mb_error, "result": d}
+
+    def stop_modbus_scan(self) -> None:
+        if self.mb_scan_cancel:
+            self.mb_scan_cancel.set()
+        if self.mb_scan_thread and self.mb_scan_thread.is_alive():
+            self.mb_scan_thread.join(timeout=1.0)
+        with self._lock:
+            self.mb_scanning = False
+
+    def start_modbus_scan(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        proto = (payload.get("protocol") or "tcp").strip().lower()
+        unit_spec = (payload.get("unit_spec") or "1-32").strip()
+        fc = int(payload.get("fc", 3))
+        addr = int(payload.get("address", 0))
+        timeout = max(0.15, float(payload.get("timeout", 0.5)))
+
+        self.stop_modbus_scan()
+        cancel_ev = threading.Event()
+        self.mb_scan_cancel = cancel_ev
+        with self._lock:
+            self.mb_scan_result = ModbusSlaveScanResult(protocol="modbus_tcp" if proto == "tcp" else "modbus_rtu", target_spec=str(payload.get("target") or payload.get("com_port") or ""), unit_spec=unit_spec)
+            self.mb_scan_progress = ModbusSlaveScanProgress(phase="scanning")
+            self.mb_scan_error = ""
+            self.mb_scanning = True
+
+        def _on_found(e: ModbusSlaveEntry) -> None:
+            with self._lock:
+                if self.mb_scan_result:
+                    self.mb_scan_result.slaves.append(e)
+
+        def _on_prog(p: ModbusSlaveScanProgress) -> None:
+            with self._lock:
+                self.mb_scan_progress = ModbusSlaveScanProgress(**p.__dict__)
+
+        def _worker() -> None:
+            try:
+                if proto == "tcp":
+                    res = scan_modbus_tcp_slaves(
+                        target_spec=(payload.get("target") or "127.0.0.1").strip(),
+                        port=int(payload.get("port", 502)),
+                        unit_spec=unit_spec,
+                        function_code=fc,
+                        address=addr,
+                        timeout=timeout,
+                        workers=min(64, max(1, int(payload.get("workers", 32)))),
+                        on_found=_on_found,
+                        on_progress=_on_prog,
+                        cancel_event=cancel_ev,
+                    )
+                else:
+                    res = scan_modbus_rtu_slaves(
+                        com_port=(payload.get("com_port") or "").strip(),
+                        baudrate=int(payload.get("baudrate", 9600)),
+                        bytesize=int(payload.get("bytesize", 8)),
+                        parity=(payload.get("parity") or "N").strip().upper(),
+                        stopbits=int(payload.get("stopbits", 1)),
+                        unit_spec=unit_spec,
+                        function_code=fc,
+                        address=addr,
+                        timeout=timeout,
+                        on_found=_on_found,
+                        on_progress=_on_prog,
+                        cancel_event=cancel_ev,
+                    )
+                with self._lock:
+                    self.mb_scan_result = res
+            except Exception as exc:
+                with self._lock:
+                    self.mb_scan_error = str(exc)
+            finally:
+                with self._lock:
+                    self.mb_scanning = False
+
+        self.mb_scan_thread = threading.Thread(target=_worker, daemon=True)
+        self.mb_scan_thread.start()
+        return {"ok": True}
+
+    def get_modbus_scan_status(self) -> Dict[str, Any]:
+        with self._lock:
+            return {
+                "scanning": self.mb_scanning,
+                "error": self.mb_scan_error,
+                "progress": self.mb_scan_progress.__dict__,
+                "result": self.mb_scan_result.to_dict() if self.mb_scan_result else None,
+            }
+
+    def stop_modbus_sim(self) -> None:
+        if self.mb_sim_server:
+            try:
+                self.mb_sim_server.stop()
+            except Exception:
+                pass
+            self.mb_sim_server = None
+        if self.mb_sim_generator:
+            try:
+                self.mb_sim_generator.stop()
+            except Exception:
+                pass
+            self.mb_sim_generator = None
+
+    def start_modbus_sim(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        self.stop_modbus_sim()
+        proto = (payload.get("protocol") or "tcp").strip().lower()
+        unit_id = int(payload.get("unit_id", 1))
+        any_unit = bool(payload.get("any_unit", False))
+        pattern = (payload.get("pattern") or "static").strip().lower()
+        if pattern not in MODBUS_SIM_PATTERNS:
+            pattern = "static"
+        start_addr = int(payload.get("start_addr", 0))
+        reg_count = max(1, int(payload.get("reg_count", 20)))
+        min_val = int(payload.get("min_val", 0))
+        max_val = int(payload.get("max_val", 1000))
+        tick = max(0.1, float(payload.get("tick", 1.0)))
+
+        gen = ModbusValueGenerator(
+            datastore=self.mb_sim_store,
+            pattern=pattern,
+            start_addr=start_addr,
+            count=reg_count,
+            min_val=min_val,
+            max_val=max_val,
+            interval_sec=tick,
+        )
+        if proto == "tcp":
+            bind_ip = (payload.get("bind_ip") or "0.0.0.0").strip() or "0.0.0.0"
+            port = int(payload.get("port", 502))
+            srv: Any = ModbusTcpSlaveServer(
+                bind_ip=bind_ip,
+                port=port,
+                unit_id=unit_id,
+                accept_any_unit=any_unit,
+                datastore=self.mb_sim_store,
+                generator=gen,
+            )
+        else:
+            srv = ModbusRtuSlaveServer(
+                com_port=(payload.get("com_port") or "").strip(),
+                baudrate=int(payload.get("baudrate", 9600)),
+                bytesize=int(payload.get("bytesize", 8)),
+                parity=(payload.get("parity") or "N").strip().upper(),
+                stopbits=int(payload.get("stopbits", 1)),
+                unit_id=unit_id,
+                accept_any_unit=any_unit,
+                datastore=self.mb_sim_store,
+                generator=gen,
+            )
+        srv.start()
+        self.mb_sim_proto = proto
+        self.mb_sim_unit = unit_id
+        self.mb_sim_pattern = pattern
+        self.mb_sim_generator = gen
+        self.mb_sim_server = srv
+        return self.get_modbus_sim_status()
+
+    def set_modbus_sim_values(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        bank = (payload.get("bank") or "hr").strip().lower()
+        spec = (payload.get("spec") or "").strip()
+        is_coil = bank in ("co", "di")
+        assigns = parse_register_assignments(spec, is_coil=is_coil)
+        self.mb_sim_store.apply_assignments(bank, assigns)
+        return self.get_modbus_sim_status(bank=bank)
+
+    def get_modbus_sim_status(self, bank: str = "hr", start: int = 0, count: int = 24) -> Dict[str, Any]:
+        srv = self.mb_sim_server
+        vals = self.mb_sim_store.get_bank(bank, max(0, start), max(1, min(100, count)))
+        logs = srv.get_logs(80) if srv else []
+        bound = list(srv.bound_address) if (srv and hasattr(srv, "bound_address")) else None
+        return {
+            "running": bool(srv and srv.is_running),
+            "protocol": self.mb_sim_proto,
+            "bound_address": bound,
+            "unit_id": self.mb_sim_unit,
+            "pattern": self.mb_sim_pattern,
+            "request_count": srv.request_count if srv else 0,
+            "bank": bank,
+            "start": start,
+            "values": vals,
+            "logs": [e.to_dict() for e in logs],
+        }
+
+    # --- 4. MQTT ---
+
+    def stop_mqtt_scan(self) -> None:
+        if self.mqtt_scan_cancel:
+            self.mqtt_scan_cancel.set()
+        if self.mqtt_scan_thread and self.mqtt_scan_thread.is_alive():
+            self.mqtt_scan_thread.join(timeout=1.0)
+        with self._lock:
+            self.mqtt_scanning = False
+
+    def start_mqtt_scan(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        target = (payload.get("target") or "127.0.0.1").strip()
+        port = int(payload.get("port", 1883))
+        use_tls = bool(payload.get("tls", False))
+        timeout = max(0.2, float(payload.get("timeout", 0.8)))
+
+        self.stop_mqtt_scan()
+        cancel_ev = threading.Event()
+        self.mqtt_scan_cancel = cancel_ev
+        with self._lock:
+            self.mqtt_scan_result = MqttBrokerScanResult(target_spec=target, port=port, use_tls=use_tls, timeout_sec=timeout)
+            self.mqtt_scan_progress = MqttScanProgress(phase="scanning")
+            self.mqtt_scan_error = ""
+            self.mqtt_scanning = True
+
+        def _on_found(b: MqttBrokerEntry) -> None:
+            with self._lock:
+                if self.mqtt_scan_result:
+                    self.mqtt_scan_result.brokers.append(b)
+
+        def _on_prog(p: MqttScanProgress) -> None:
+            with self._lock:
+                self.mqtt_scan_progress = MqttScanProgress(**p.__dict__)
+
+        def _worker() -> None:
+            try:
+                res = scan_mqtt_brokers(
+                    target_spec=target,
+                    port=port,
+                    use_tls=use_tls,
+                    tls_verify=bool(payload.get("tls_verify", False)),
+                    username=(payload.get("username") or "").strip() or None,
+                    password=payload.get("password") or None,
+                    timeout=timeout,
+                    workers=min(64, max(1, int(payload.get("workers", 32)))),
+                    version=str(payload.get("version") or "auto"),
+                    on_found=_on_found,
+                    on_progress=_on_prog,
+                    cancel_event=cancel_ev,
+                )
+                with self._lock:
+                    self.mqtt_scan_result = res
+            except Exception as exc:
+                with self._lock:
+                    self.mqtt_scan_error = str(exc)
+            finally:
+                with self._lock:
+                    self.mqtt_scanning = False
+
+        self.mqtt_scan_thread = threading.Thread(target=_worker, daemon=True)
+        self.mqtt_scan_thread.start()
+        return {"ok": True}
+
+    def get_mqtt_scan_status(self) -> Dict[str, Any]:
+        with self._lock:
+            return {
+                "scanning": self.mqtt_scanning,
+                "error": self.mqtt_scan_error,
+                "progress": self.mqtt_scan_progress.__dict__,
+                "result": self.mqtt_scan_result.to_dict() if self.mqtt_scan_result else None,
+            }
+
+    def disconnect_mqtt_client(self) -> None:
+        if self.mqtt_autopub:
+            try:
+                self.mqtt_autopub.stop()
+            except Exception:
+                pass
+            self.mqtt_autopub = None
+        self.mqtt_autopub_on = False
+        if self.mqtt_client:
+            try:
+                self.mqtt_client.disconnect()
+            except Exception:
+                pass
+            self.mqtt_client = None
+
+    def connect_mqtt_client(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        self.disconnect_mqtt_client()
+
+        def _on_msg(m: MqttMessage) -> None:
+            if m.direction == "RX":
+                fields = extract_numeric_fields(m.payload_text, prefix=m.topic)
+                if fields:
+                    self._trend_feed("mqtt_client", dict(fields), ts_iso=m.timestamp)
+
+        cli = MqttClient(
+            host=(payload.get("host") or "127.0.0.1").strip(),
+            port=int(payload.get("port", 1883)),
+            client_id=(payload.get("client_id") or "").strip(),
+            username=(payload.get("username") or "").strip() or None,
+            password=payload.get("password") or None,
+            keepalive=int(payload.get("keepalive", 30)),
+            use_tls=bool(payload.get("tls", False)),
+            tls_verify=bool(payload.get("tls_verify", False)),
+            timeout=3.0,
+            on_message=_on_msg,
+            version=str(payload.get("version") or "auto"),
+            content_type=str(payload.get("content_type") or ""),
+            message_expiry=max(0, int(payload.get("message_expiry") or 0)),
+            user_properties=parse_mqtt_user_props(str(payload.get("user_properties") or "")),
+        )
+        cli.connect()
+        sub_spec = (payload.get("topics") or "#").strip()
+        if sub_spec:
+            cli.subscribe(parse_mqtt_topics_spec(sub_spec), qos=int(payload.get("qos", 0)))
+        self.mqtt_client = cli
+        return self.get_mqtt_client_status()
+
+    def get_mqtt_client_status(self) -> Dict[str, Any]:
+        cli = self.mqtt_client
+        return {
+            "connected": bool(cli and cli.is_connected),
+            "host": cli.host if cli else "",
+            "port": cli.port if cli else 1883,
+            "client_id": cli.client_id if cli else "",
+            "protocol_version": cli.version_label if cli else "auto",
+            "capabilities": dict(cli.server_capabilities) if cli else {},
+            "autopub_on": self.mqtt_autopub_on,
+            "rx_count": cli.rx_count if cli else 0,
+            "tx_count": cli.tx_count if cli else 0,
+            "messages": [m.to_dict() for m in cli.get_messages(150)] if cli else [],
+        }
+
+    def stop_mqtt_broker(self) -> None:
+        if self.mqtt_broker:
+            try:
+                self.mqtt_broker.stop()
+            except Exception:
+                pass
+            self.mqtt_broker = None
+
+    def start_mqtt_broker(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        self.stop_mqtt_broker()
+
+        def _on_msg(m: MqttMessage) -> None:
+            fields = extract_numeric_fields(m.payload_text, prefix=m.topic)
+            if fields:
+                self._trend_feed("mqtt_broker", dict(fields), ts_iso=m.timestamp)
+
+        brk = MiniMqttBroker(
+            bind_ip=(payload.get("bind_ip") or "0.0.0.0").strip() or "0.0.0.0",
+            port=int(payload.get("port", 1883)),
+            allow_anonymous=bool(payload.get("allow_anonymous", True)),
+            username=(payload.get("username") or "").strip(),
+            password=payload.get("password") or "",
+            on_message=_on_msg,
+        )
+        brk.start()
+        self.mqtt_broker = brk
+        return self.get_mqtt_broker_status()
+
+    def get_mqtt_broker_status(self) -> Dict[str, Any]:
+        brk = self.mqtt_broker
+        return {
+            "running": bool(brk and brk.is_running),
+            "bound_address": list(brk.bound_address) if brk else None,
+            "allow_anonymous": brk.allow_anonymous if brk else True,
+            "clients": [c.to_dict() for c in brk.get_clients()] if brk else [],
+            "messages": [m.to_dict() for m in brk.get_messages(150)] if brk else [],
+        }
+
+    # --- 5. REST ---
+
+    def stop_rest_client(self) -> None:
+        if self.rest_cancel:
+            self.rest_cancel.set()
+        if self.rest_thread and self.rest_thread.is_alive():
+            self.rest_thread.join(timeout=1.0)
+        with self._lock:
+            self.rest_running = False
+
+    def start_rest_client(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        url = normalize_rest_url(payload.get("url") or "")
+        method = (payload.get("method") or "GET").strip().upper()
+        if method not in REST_METHODS:
+            raise ValueError(f"Unsupported HTTP method '{method}'.")
+        auth_type = (payload.get("auth_type") or "none").strip().lower()
+        if auth_type not in REST_AUTH_TYPES:
+            auth_type = "none"
+        headers = parse_rest_headers_spec(payload.get("headers") or "")
+        body = payload.get("body") or ""
+        count = max(0, int(payload.get("count", 1)))
+        interval = max(0.0, float(payload.get("interval", 1.0)))
+        timeout = max(0.2, float(payload.get("timeout", 5.0)))
+
+        self.stop_rest_client()
+        cancel_ev = threading.Event()
+        self.rest_cancel = cancel_ev
+        with self._lock:
+            self.rest_error = ""
+            self.rest_running = True
+
+        def _on_rec(rec: RestCallRecord) -> None:
+            with self._lock:
+                rec.seq = len(self.rest_records) + 1
+                self.rest_records.append(rec)
+                if len(self.rest_records) > 200:
+                    self.rest_records = self.rest_records[-200:]
+            vals: Dict[str, float] = {}
+            if rec.rtt_ms is not None:
+                vals["RTT (ms)"] = float(rec.rtt_ms)
+            for k, v in extract_numeric_fields(rec.resp_body):
+                vals[k] = v
+            if vals:
+                self._trend_feed("rest_client", vals, ts_iso=rec.timestamp)
+
+        def _worker() -> None:
+            try:
+                poll_rest_api(
+                    url=url,
+                    method=method,
+                    headers=headers,
+                    body=body,
+                    auth_type=auth_type,
+                    auth_token=payload.get("auth_token") or "",
+                    auth_user=payload.get("auth_user") or "",
+                    auth_pass=payload.get("auth_pass") or "",
+                    api_key_header=payload.get("api_key_header") or "X-API-Key",
+                    timeout=timeout,
+                    verify_tls=bool(payload.get("verify_tls", False)),
+                    count=count,
+                    interval=interval,
+                    on_record=_on_rec,
+                    cancel_event=cancel_ev,
+                )
+            except Exception as exc:
+                with self._lock:
+                    self.rest_error = str(exc)
+            finally:
+                with self._lock:
+                    self.rest_running = False
+
+        self.rest_thread = threading.Thread(target=_worker, daemon=True)
+        self.rest_thread.start()
+        return {"ok": True}
+
+    def get_rest_client_status(self) -> Dict[str, Any]:
+        with self._lock:
+            return {
+                "running": self.rest_running,
+                "error": self.rest_error,
+                "records": [r.to_dict() for r in self.rest_records[-80:]],
+            }
+
+    def stop_rest_server(self) -> None:
+        if self.rest_server:
+            try:
+                self.rest_server.stop()
+            except Exception:
+                pass
+            self.rest_server = None
+
+    def start_rest_server(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        self.stop_rest_server()
+
+        def _on_req(entry: RestServerLogEntry) -> None:
+            vals = dict(extract_numeric_fields(entry.req_body))
+            vals["resp_size (B)"] = float(entry.resp_size)
+            self._trend_feed("rest_server", vals, ts_iso=entry.timestamp)
+
+        pat = (payload.get("pattern") or "json_sensor").strip().lower()
+        if pat not in REST_MOCK_PATTERNS:
+            pat = "json_sensor"
+        srv = MockRestServer(
+            bind_ip=(payload.get("bind_ip") or "0.0.0.0").strip() or "0.0.0.0",
+            port=int(payload.get("port", 8080)),
+            endpoint_path=(payload.get("path") or "/api/data").strip() or "/api/data",
+            allow_any_path=bool(payload.get("allow_any_path", True)),
+            status_code=int(payload.get("status_code", 200)),
+            response_template=payload.get("template") or '{"ok":true,"seq":{seq},"value":{val},"ts":"{ts}"}',
+            pattern=pat,
+            min_val=float(payload.get("min_val", 0.0)),
+            max_val=float(payload.get("max_val", 100.0)),
+            delay_ms=max(0, int(payload.get("delay_ms", 0))),
+            cors_enabled=bool(payload.get("cors", True)),
+            on_request=_on_req,
+        )
+        srv.start()
+        self.rest_server = srv
+        return self.get_rest_server_status()
+
+    def get_rest_server_status(self) -> Dict[str, Any]:
+        srv = self.rest_server
+        return {
+            "running": bool(srv and srv.is_running),
+            "bound_address": list(srv.bound_address) if srv else None,
+            "path": srv.endpoint_path if srv else "/api/data",
+            "status_code": srv.status_code if srv else 200,
+            "pattern": srv.pattern if srv else "json_sensor",
+            "request_count": srv.request_count if srv else 0,
+            "routes": {k: {"status": v[0], "body": v[1]} for k, v in srv.get_routes().items()} if srv else {},
+            "logs": [e.to_dict() for e in srv.get_logs(120)] if srv else [],
+        }
+
+    # --- 6. WebSocket ---
+
+    def stop_ws_server(self) -> None:
+        if self.ws_server:
+            try:
+                self.ws_server.stop()
+            except Exception:
+                pass
+            self.ws_server = None
+
+    def start_ws_server(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        self.stop_ws_server()
+
+        def _on_msg(m: WsMessage) -> None:
+            fields = extract_numeric_fields(m.payload_text)
+            if fields:
+                self._trend_feed("ws_server", dict(fields), ts_iso=m.timestamp)
+
+        reply = (payload.get("reply_mode") or "echo").strip().lower()
+        if reply not in WS_REPLY_MODES:
+            reply = "echo"
+        pat = (payload.get("pattern") or "json_sensor").strip().lower()
+        if pat not in WS_SIM_PATTERNS:
+            pat = "json_sensor"
+
+        srv = WebSocketSimServer(
+            bind_ip=(payload.get("bind_ip") or "0.0.0.0").strip() or "0.0.0.0",
+            port=int(payload.get("port", 8765)),
+            path=(payload.get("path") or "/ws").strip() or "/ws",
+            accept_any_path=bool(payload.get("accept_any_path", True)),
+            reply_mode=reply,
+            pattern=pat,
+            payload_template=payload.get("template") or '{"seq":{seq},"value":{val},"ts":"{ts}"}',
+            min_val=float(payload.get("min_val", 0.0)),
+            max_val=float(payload.get("max_val", 100.0)),
+            interval_sec=max(0.1, float(payload.get("interval", 1.0))),
+            auto_push=bool(payload.get("auto_push", False)),
+            on_message=_on_msg,
+        )
+        srv.start()
+        self.ws_server = srv
+        return self.get_ws_server_status()
+
+    def get_ws_server_status(self) -> Dict[str, Any]:
+        srv = self.ws_server
+        return {
+            "running": bool(srv and srv.is_running),
+            "bound_address": list(srv.bound_address) if srv else None,
+            "path": srv.path if srv else "/ws",
+            "reply_mode": srv.reply_mode if srv else "echo",
+            "auto_push": srv.auto_push if srv else False,
+            "pattern": srv.pattern if srv else "json_sensor",
+            "clients": [c.to_dict() for c in srv.get_clients()] if srv else [],
+            "messages": [m.to_dict() for m in srv.get_messages(150)] if srv else [],
+        }
+
+    def disconnect_ws_client(self) -> None:
+        if self.ws_client:
+            try:
+                self.ws_client.close()
+            except Exception:
+                pass
+            self.ws_client = None
+
+    def connect_ws_client(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        self.disconnect_ws_client()
+
+        def _on_msg(m: WsMessage) -> None:
+            if m.direction == "RX":
+                fields = extract_numeric_fields(m.payload_text)
+                if fields:
+                    self._trend_feed("ws_client", dict(fields), ts_iso=m.timestamp)
+
+        headers = parse_rest_headers_spec(payload.get("headers") or "")
+        cli = WebSocketClient(
+            url=(payload.get("url") or "").strip(),
+            headers=headers,
+            verify_tls=bool(payload.get("verify_tls", False)),
+            timeout=max(0.5, float(payload.get("timeout", 4.0))),
+            on_message=_on_msg,
+        )
+        cli.connect()
+        self.ws_client = cli
+        return self.get_ws_client_status()
+
+    def get_ws_client_status(self) -> Dict[str, Any]:
+        cli = self.ws_client
+        return {
+            "connected": bool(cli and cli.is_connected),
+            "url": cli.url if cli else "",
+            "rx_count": cli.rx_count if cli else 0,
+            "tx_count": cli.tx_count if cli else 0,
+            "messages": [m.to_dict() for m in cli.get_messages(150)] if cli else [],
+        }
+
+    # --- 7. BACnet/IP ---
+
+    def stop_bacnet_scan(self) -> None:
+        if self.bac_scan_cancel:
+            self.bac_scan_cancel.set()
+        if self.bac_scan_thread and self.bac_scan_thread.is_alive():
+            self.bac_scan_thread.join(timeout=1.0)
+        with self._lock:
+            self.bac_scanning = False
+
+    def start_bacnet_scan(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        target = (payload.get("target") or "255.255.255.255").strip() or "255.255.255.255"
+        port = max(1, min(65535, int(payload.get("port", BACNET_DEFAULT_PORT))))
+        timeout = max(0.3, float(payload.get("timeout", 2.0)))
+        low = int(payload["low_limit"]) if str(payload.get("low_limit", "")).strip().isdigit() else None
+        high = int(payload["high_limit"]) if str(payload.get("high_limit", "")).strip().isdigit() else None
+        enrich = bool(payload.get("enrich", True))
+        self.stop_bacnet_scan()
+        cancel_ev = threading.Event()
+        self.bac_scan_cancel = cancel_ev
+        with self._lock:
+            self.bac_scan_result = BacnetScanResult(target=target, port=port, low_limit=low, high_limit=high)
+            self.bac_scan_error = ""
+            self.bac_scanning = True
+
+        def _worker() -> None:
+            try:
+                res = discover_bacnet_devices(target=target, port=port, timeout_sec=timeout, low_limit=low, high_limit=high, enrich=enrich, stop_event=cancel_ev)
+                with self._lock:
+                    self.bac_scan_result = res
+            except Exception as exc:
+                with self._lock:
+                    self.bac_scan_error = str(exc)
+            finally:
+                with self._lock:
+                    self.bac_scanning = False
+
+        self.bac_scan_thread = threading.Thread(target=_worker, daemon=True)
+        self.bac_scan_thread.start()
+        return {"ok": True}
+
+    def get_bacnet_scan_status(self) -> Dict[str, Any]:
+        with self._lock:
+            return {
+                "scanning": self.bac_scanning,
+                "error": self.bac_scan_error,
+                "result": self.bac_scan_result.to_dict() if self.bac_scan_result else None,
+            }
+
+    def read_bacnet_objects(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        ip = (payload.get("ip") or "127.0.0.1").strip()
+        port = max(1, min(65535, int(payload.get("port", BACNET_DEFAULT_PORT))))
+        dev_id = int(payload.get("device_id", 1234))
+        pts, err = bacnet_read_object_list(ip, dev_id, port=port, timeout_sec=1.5)
+        if err:
+            raise RuntimeError(err)
+        return {"ok": True, "device_id": dev_id, "objects": [p.to_dict() for p in pts]}
+
+    def stop_bacnet_poll(self) -> None:
+        if self.bac_poll_cancel:
+            self.bac_poll_cancel.set()
+        if self.bac_poll_thread and self.bac_poll_thread.is_alive():
+            self.bac_poll_thread.join(timeout=1.0)
+        with self._lock:
+            self.bac_polling = False
+
+    def start_bacnet_poll(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        ip = (payload.get("ip") or "127.0.0.1").strip()
+        port = max(1, min(65535, int(payload.get("port", BACNET_DEFAULT_PORT))))
+        points = (payload.get("points") or "AI:0, AI:1, AV:0, BI:0").strip()
+        interval = max(0.1, float(payload.get("interval", 1.0)))
+        count = max(0, int(payload.get("count", 0)))
+        timeout = max(0.2, float(payload.get("timeout", 1.5)))
+        self.stop_bacnet_poll()
+        cancel_ev = threading.Event()
+        self.bac_poll_cancel = cancel_ev
+        with self._lock:
+            self.bac_poll_result = BacnetPollResult(ip=ip, port=port, points_spec=points, count=count, interval_sec=interval)
+            self.bac_poll_error = ""
+            self.bac_polling = True
+
+        def _on_sample(s: BacnetPollSample) -> None:
+            with self._lock:
+                if self.bac_poll_result:
+                    self.bac_poll_result.samples.append(s)
+            vals = {k: float(v) for k, v in s.values.items() if isinstance(v, (int, float))}
+            if vals:
+                self._trend_feed("bacnet", vals, ts_iso=s.timestamp)
+
+        def _worker() -> None:
+            try:
+                poll_bacnet_points(ip=ip, points_spec=points, port=port, interval_sec=interval, count=count, timeout_sec=timeout, stop_event=cancel_ev, on_sample=_on_sample)
+            except Exception as exc:
+                with self._lock:
+                    self.bac_poll_error = str(exc)
+            finally:
+                with self._lock:
+                    self.bac_polling = False
+
+        self.bac_poll_thread = threading.Thread(target=_worker, daemon=True)
+        self.bac_poll_thread.start()
+        return {"ok": True}
+
+    def get_bacnet_poll_status(self) -> Dict[str, Any]:
+        with self._lock:
+            res = self.bac_poll_result
+            if not res:
+                return {"polling": self.bac_polling, "error": self.bac_poll_error, "result": None}
+            d = res.to_dict()
+            d["samples"] = d["samples"][-80:]
+            return {"polling": self.bac_polling, "error": self.bac_poll_error, "result": d}
+
+    def write_bacnet_point(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        ip = (payload.get("ip") or "127.0.0.1").strip()
+        port = max(1, min(65535, int(payload.get("port", BACNET_DEFAULT_PORT))))
+        point = (payload.get("point") or "AV:0").strip()
+        value = payload.get("value", "")
+        prio_raw = str(payload.get("priority", "")).strip()
+        prio = int(prio_raw) if prio_raw.isdigit() else None
+        ot, inst = bacnet_parse_object_ref(point)
+        ok, err, rtt = bacnet_write_property(ip, ot, inst, value, priority=prio, port=port)
+        if not ok:
+            raise RuntimeError(err or "WriteProperty failed")
+        return {"ok": True, "point": point, "value": value, "priority": prio, "rtt_ms": rtt}
+
+    def stop_bacnet_sim(self) -> None:
+        if self.bac_sim_device:
+            try:
+                self.bac_sim_device.stop()
+            except Exception:
+                pass
+            self.bac_sim_device = None
+
+    def start_bacnet_sim(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        self.stop_bacnet_sim()
+        pat = (payload.get("pattern") or "sine").strip().lower()
+        if pat not in BACNET_SIM_PATTERNS:
+            pat = "sine"
+        sim = BacnetSimDevice(
+            bind_host=(payload.get("bind_host") or "0.0.0.0").strip() or "0.0.0.0",
+            port=max(0, min(65535, int(payload.get("port", BACNET_DEFAULT_PORT)))),
+            device_id=max(0, min(4194302, int(payload.get("device_id", 1234)))),
+            device_name=(payload.get("device_name") or "GBScanner-HVAC-Sim").strip(),
+            pattern=pat,
+            update_interval_sec=max(0.2, float(payload.get("interval", 0.8))),
+        )
+        sim.start()
+        self.bac_sim_device = sim
+        return self.get_bacnet_sim_status()
+
+    def set_bacnet_sim_point(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        if not self.bac_sim_device:
+            raise RuntimeError("BACnet Simulator is not running.")
+        if payload.get("pattern"):
+            self.bac_sim_device.set_pattern(str(payload["pattern"]).strip().lower())
+        if payload.get("point"):
+            prio_raw = str(payload.get("priority", "")).strip()
+            prio = int(prio_raw) if prio_raw.isdigit() else None
+            self.bac_sim_device.set_point_value(str(payload["point"]), payload.get("value"), priority=prio)
+        return self.get_bacnet_sim_status()
+
+    def get_bacnet_sim_status(self) -> Dict[str, Any]:
+        sim = self.bac_sim_device
+        if not sim:
+            return {"running": False, "points": [], "logs": []}
+        st = sim.get_stats()
+        st["logs"] = sim.get_recent_logs(60)
+        return st
+
+    # --- 8. EtherNet/IP (ODVA CIP) ---
+
+    def stop_eip_scan(self) -> None:
+        if self.eip_scan_cancel:
+            self.eip_scan_cancel.set()
+        if self.eip_scan_thread and self.eip_scan_thread.is_alive():
+            self.eip_scan_thread.join(timeout=1.0)
+        with self._lock:
+            self.eip_scanning = False
+
+    def start_eip_scan(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        target = (payload.get("target") or "255.255.255.255").strip() or "255.255.255.255"
+        port = max(1, min(65535, int(payload.get("port", EIP_DEFAULT_PORT))))
+        timeout = max(0.3, float(payload.get("timeout", 2.0)))
+        self.stop_eip_scan()
+        cancel_ev = threading.Event()
+        self.eip_scan_cancel = cancel_ev
+        with self._lock:
+            self.eip_scan_result = EipScanResult(target=target, port=port)
+            self.eip_scan_error = ""
+            self.eip_scanning = True
+
+        def _worker() -> None:
+            try:
+                res = discover_eip_devices(target=target, port=port, timeout_sec=timeout, stop_event=cancel_ev)
+                with self._lock:
+                    self.eip_scan_result = res
+            except Exception as exc:
+                with self._lock:
+                    self.eip_scan_error = str(exc)
+            finally:
+                with self._lock:
+                    self.eip_scanning = False
+
+        self.eip_scan_thread = threading.Thread(target=_worker, daemon=True)
+        self.eip_scan_thread.start()
+        return {"ok": True}
+
+    def get_eip_scan_status(self) -> Dict[str, Any]:
+        with self._lock:
+            return {
+                "scanning": self.eip_scanning,
+                "error": self.eip_scan_error,
+                "result": self.eip_scan_result.to_dict() if self.eip_scan_result else None,
+            }
+
+    def stop_eip_poll(self) -> None:
+        if self.eip_poll_cancel:
+            self.eip_poll_cancel.set()
+        if self.eip_poll_thread and self.eip_poll_thread.is_alive():
+            self.eip_poll_thread.join(timeout=1.0)
+        with self._lock:
+            self.eip_polling = False
+
+    def start_eip_poll(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        ip = (payload.get("ip") or "127.0.0.1").strip()
+        port = max(1, min(65535, int(payload.get("port", EIP_DEFAULT_PORT))))
+        mode = (payload.get("mode") or "tag").strip().lower()
+        targets = (payload.get("targets") or "Temp_C, Pressure_Bar, Speed_RPM, Setpoint").strip()
+        slot_raw = str(payload.get("slot", "")).strip()
+        slot = int(slot_raw) if slot_raw.isdigit() else None
+        interval = max(0.1, float(payload.get("interval", 1.0)))
+        count = max(0, int(payload.get("count", 0)))
+        timeout = max(0.2, float(payload.get("timeout", 2.0)))
+        self.stop_eip_poll()
+        cancel_ev = threading.Event()
+        self.eip_poll_cancel = cancel_ev
+        with self._lock:
+            self.eip_poll_result = EipPollResult(ip=ip, port=port, mode=mode, target_spec=targets, count=count, interval_sec=interval)
+            self.eip_poll_error = ""
+            self.eip_polling = True
+
+        def _on_sample(s: EipPollSample) -> None:
+            with self._lock:
+                if self.eip_poll_result:
+                    self.eip_poll_result.samples.append(s)
+            vals = {k: float(v) for k, v in s.values.items() if isinstance(v, (int, float))}
+            if vals:
+                self._trend_feed("eip", vals, ts_iso=s.timestamp)
+
+        def _worker() -> None:
+            try:
+                poll_eip_targets(ip=ip, target_spec=targets, mode=mode, port=port, interval_sec=interval, count=count, timeout_sec=timeout, slot=slot, stop_event=cancel_ev, on_sample=_on_sample)
+            except Exception as exc:
+                with self._lock:
+                    self.eip_poll_error = str(exc)
+            finally:
+                with self._lock:
+                    self.eip_polling = False
+
+        self.eip_poll_thread = threading.Thread(target=_worker, daemon=True)
+        self.eip_poll_thread.start()
+        return {"ok": True}
+
+    def get_eip_poll_status(self) -> Dict[str, Any]:
+        with self._lock:
+            res = self.eip_poll_result
+            if not res:
+                return {"polling": self.eip_polling, "error": self.eip_poll_error, "result": None}
+            d = res.to_dict()
+            d["samples"] = d["samples"][-80:]
+            return {"polling": self.eip_polling, "error": self.eip_poll_error, "result": d}
+
+    def write_eip_target(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        ip = (payload.get("ip") or "127.0.0.1").strip()
+        port = max(1, min(65535, int(payload.get("port", EIP_DEFAULT_PORT))))
+        tag = (payload.get("tag") or "Setpoint").strip()
+        value = payload.get("value", 0)
+        dtype = (payload.get("dtype") or "REAL").strip().upper()
+        slot_raw = str(payload.get("slot", "")).strip()
+        slot = int(slot_raw) if slot_raw.isdigit() else None
+        with EipClient(ip, port=port, slot=slot) as cli:
+            ok, err = cli.write_tag(tag, value, dtype)
+        if not ok:
+            raise RuntimeError(err or "WriteTag failed")
+        return {"ok": True, "tag": tag, "value": value, "dtype": dtype}
+
+    def stop_eip_sim(self) -> None:
+        if self.eip_sim_device:
+            try:
+                self.eip_sim_device.stop()
+            except Exception:
+                pass
+            self.eip_sim_device = None
+
+    def start_eip_sim(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        self.stop_eip_sim()
+        pat = (payload.get("pattern") or "sine").strip().lower()
+        if pat not in EIP_SIM_PATTERNS:
+            pat = "sine"
+        sim = EipSimDevice(
+            bind_host=(payload.get("bind_host") or "0.0.0.0").strip() or "0.0.0.0",
+            port=max(0, min(65535, int(payload.get("port", EIP_DEFAULT_PORT)))),
+            product_name=(payload.get("product_name") or "GBScanner-EIP-Sim").strip(),
+            pattern=pat,
+            update_interval_sec=max(0.2, float(payload.get("interval", 0.8))),
+        )
+        sim.start()
+        self.eip_sim_device = sim
+        return self.get_eip_sim_status()
+
+    def set_eip_sim_tag(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        if not self.eip_sim_device:
+            raise RuntimeError("EtherNet/IP Simulator is not running.")
+        if payload.get("pattern"):
+            self.eip_sim_device.set_pattern(str(payload["pattern"]).strip().lower())
+        if payload.get("tag"):
+            self.eip_sim_device.set_tag_value(str(payload["tag"]), payload.get("value"), dtype=payload.get("dtype"))
+        return self.get_eip_sim_status()
+
+    def get_eip_sim_status(self) -> Dict[str, Any]:
+        sim = self.eip_sim_device
+        if not sim:
+            return {"running": False, "tags": [], "logs": []}
+        st = sim.get_stats()
+        st["logs"] = sim.get_recent_logs(60)
+        return st
+
+
+class GBScannerWebServer:
+    """Zero-dependency HTTP Web UI Server for GBScanner."""
+
+    def __init__(
+        self,
+        bind_ip: str = "127.0.0.1",
+        port: int = 8888,
+        lang: str = "en",
+        record_dir: str = DATARECORD_DIR,
+    ) -> None:
+        if not (0 <= port <= 65535):
+            raise ValueError(f"Web UI port must be 0..65535 (got {port}).")
+        self.bind_ip = (bind_ip or "127.0.0.1").strip() or "127.0.0.1"
+        self.port = port
+        self.state = GBScannerWebState(lang=lang, record_dir=record_dir)
+        self.bound_address: Tuple[str, int] = (self.bind_ip, self.port)
+        self._httpd: Optional[_WebReusableHTTPServer] = None
+        self._thread: Optional[threading.Thread] = None
+        self._running = False
+
+    @property
+    def is_running(self) -> bool:
+        return self._running
+
+    def start(self) -> None:
+        if self._running:
+            return
+        state = self.state
+
+        class _Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, format: str, *args: Any) -> None:
+                return
+
+            def _send_bytes(self, code: int, body: bytes, content_type: str, extra_headers: Optional[Dict[str, str]] = None) -> None:
+                self.send_response(code)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                if extra_headers:
+                    for k, v in extra_headers.items():
+                        self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def _send_json(self, code: int, obj: Any) -> None:
+                raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+                self._send_bytes(code, raw, "application/json; charset=utf-8")
+
+            def _read_json(self) -> Dict[str, Any]:
+                try:
+                    clen = int(self.headers.get("Content-Length") or "0")
+                except ValueError:
+                    clen = 0
+                if clen <= 0:
+                    return {}
+                raw = self.rfile.read(min(clen, 4 * 1024 * 1024))
+                if not raw:
+                    return {}
+                data = json.loads(raw.decode("utf-8", errors="replace"))
+                return data if isinstance(data, dict) else {}
+
+            def do_GET(self) -> None:
+                parsed = urllib.parse.urlsplit(self.path)
+                p = parsed.path
+                qs = urllib.parse.parse_qs(parsed.query)
+                try:
+                    if p in ("/", "/index.html"):
+                        self._send_bytes(200, WEB_UI_HTML.encode("utf-8"), "text/html; charset=utf-8")
+                    elif p == "/api/state":
+                        self._send_json(200, state.overview())
+                    elif p == "/api/scan/status":
+                        self._send_json(200, state.get_scan_status())
+                    elif p == "/api/ping/status":
+                        self._send_json(200, state.get_ping_status())
+                    elif p == "/api/modbus/poll/status":
+                        self._send_json(200, state.get_modbus_poll_status())
+                    elif p == "/api/modbus/scan/status":
+                        self._send_json(200, state.get_modbus_scan_status())
+                    elif p == "/api/modbus/sim/status":
+                        bank = (qs.get("bank") or ["hr"])[0]
+                        start = int((qs.get("start") or ["0"])[0])
+                        cnt = int((qs.get("count") or ["24"])[0])
+                        self._send_json(200, state.get_modbus_sim_status(bank=bank, start=start, count=cnt))
+                    elif p == "/api/mqtt/scan/status":
+                        self._send_json(200, state.get_mqtt_scan_status())
+                    elif p == "/api/mqtt/client/status":
+                        self._send_json(200, state.get_mqtt_client_status())
+                    elif p == "/api/mqtt/broker/status":
+                        self._send_json(200, state.get_mqtt_broker_status())
+                    elif p == "/api/rest/client/status":
+                        self._send_json(200, state.get_rest_client_status())
+                    elif p == "/api/rest/server/status":
+                        self._send_json(200, state.get_rest_server_status())
+                    elif p == "/api/ws/server/status":
+                        self._send_json(200, state.get_ws_server_status())
+                    elif p == "/api/ws/client/status":
+                        self._send_json(200, state.get_ws_client_status())
+                    elif p == "/api/bacnet/scan/status":
+                        self._send_json(200, state.get_bacnet_scan_status())
+                    elif p == "/api/bacnet/poll/status":
+                        self._send_json(200, state.get_bacnet_poll_status())
+                    elif p == "/api/bacnet/sim/status":
+                        self._send_json(200, state.get_bacnet_sim_status())
+                    elif p == "/api/eip/scan/status":
+                        self._send_json(200, state.get_eip_scan_status())
+                    elif p == "/api/eip/poll/status":
+                        self._send_json(200, state.get_eip_poll_status())
+                    elif p == "/api/eip/sim/status":
+                        self._send_json(200, state.get_eip_sim_status())
+                    elif p == "/api/trend/data":
+                        win_raw = (qs.get("window") or [None])[0]
+                        win = int(win_raw) if win_raw is not None else None
+                        self._send_json(200, state.get_trend_data(window=win))
+                    elif p == "/api/trend/csv/list":
+                        self._send_json(200, {"record_dir": os.path.abspath(state.record_dir), "files": list_trend_csv_files(state.record_dir)})
+                    elif p == "/api/trend/csv/download":
+                        fname = os.path.basename((qs.get("file") or [""])[0])
+                        full = os.path.join(state.record_dir, fname)
+                        if not fname or not os.path.isfile(full):
+                            self._send_json(404, {"error": "CSV file not found."})
+                            return
+                        with open(full, "rb") as f:
+                            data = f.read()
+                        self._send_bytes(
+                            200,
+                            data,
+                            "text/csv; charset=utf-8",
+                            extra_headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+                        )
+                    elif p == "/api/hardware/ifaces":
+                        adapters = scan_network_interfaces(include_loopback=True, include_down=True)
+                        self._send_json(200, {"adapters": [a.to_dict() for a in adapters]})
+                    elif p == "/api/hardware/usb":
+                        no_hubs = (qs.get("no_hubs") or ["0"])[0] in ("1", "true", "yes")
+                        res = scan_usb_ports(include_hubs=not no_hubs)
+                        self._send_json(200, res.to_dict())
+                    else:
+                        self._send_json(404, {"error": f"Unknown endpoint: {p}"})
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
+
+            def do_POST(self) -> None:
+                p = urllib.parse.urlsplit(self.path).path
+                try:
+                    body = self._read_json()
+                    if p == "/api/lang":
+                        state.lang = "vi" if str(body.get("lang", "en")).lower() == "vi" else "en"
+                        self._send_json(200, {"ok": True, "lang": state.lang})
+                    elif p == "/api/scan/start":
+                        self._send_json(200, state.start_scan(body))
+                    elif p == "/api/scan/stop":
+                        state.scanner.cancel()
+                        self._send_json(200, {"ok": True})
+                    elif p == "/api/scan/deep":
+                        self._send_json(200, state.deep_inspect(str(body.get("ip") or "")))
+                    elif p == "/api/ping/start":
+                        self._send_json(200, state.start_ping(body))
+                    elif p == "/api/ping/stop":
+                        state.stop_ping()
+                        self._send_json(200, {"ok": True})
+                    elif p == "/api/ping/clear":
+                        with state._lock:
+                            if state.ping_result:
+                                state.ping_result.samples.clear()
+                        self._send_json(200, {"ok": True})
+                    elif p == "/api/modbus/poll/start":
+                        self._send_json(200, state.start_modbus_poll(body))
+                    elif p == "/api/modbus/poll/stop":
+                        state.stop_modbus_poll()
+                        self._send_json(200, {"ok": True})
+                    elif p == "/api/modbus/scan/start":
+                        self._send_json(200, state.start_modbus_scan(body))
+                    elif p == "/api/modbus/scan/stop":
+                        state.stop_modbus_scan()
+                        self._send_json(200, {"ok": True})
+                    elif p == "/api/modbus/sim/start":
+                        self._send_json(200, state.start_modbus_sim(body))
+                    elif p == "/api/modbus/sim/stop":
+                        state.stop_modbus_sim()
+                        self._send_json(200, {"ok": True})
+                    elif p == "/api/modbus/sim/set":
+                        self._send_json(200, state.set_modbus_sim_values(body))
+                    elif p == "/api/mqtt/scan/start":
+                        self._send_json(200, state.start_mqtt_scan(body))
+                    elif p == "/api/mqtt/scan/stop":
+                        state.stop_mqtt_scan()
+                        self._send_json(200, {"ok": True})
+                    elif p == "/api/mqtt/client/connect":
+                        self._send_json(200, state.connect_mqtt_client(body))
+                    elif p == "/api/mqtt/client/disconnect":
+                        state.disconnect_mqtt_client()
+                        self._send_json(200, {"ok": True})
+                    elif p == "/api/mqtt/client/publish":
+                        if not state.mqtt_client or not state.mqtt_client.is_connected:
+                            raise ConnectionError("MQTT client is not connected.")
+                        state.mqtt_client.publish(
+                            str(body.get("topic") or "gbscanner/test"),
+                            str(body.get("payload") or ""),
+                            qos=int(body.get("qos", 0)),
+                            retain=bool(body.get("retain", False)),
+                            content_type=(str(body.get("content_type") or "").strip() or None),
+                            message_expiry=(int(body["message_expiry"]) if body.get("message_expiry") not in (None, "", 0, "0") else None),
+                            user_properties=(parse_mqtt_user_props(str(body.get("user_properties") or "")) or None),
+                        )
+                        self._send_json(200, {"ok": True})
+                    elif p == "/api/mqtt/client/subscribe":
+                        if not state.mqtt_client or not state.mqtt_client.is_connected:
+                            raise ConnectionError("MQTT client is not connected.")
+                        topics = parse_mqtt_topics_spec(str(body.get("topics") or "#"))
+                        state.mqtt_client.subscribe(topics, qos=int(body.get("qos", 0)))
+                        self._send_json(200, {"ok": True, "topics": topics})
+                    elif p == "/api/mqtt/client/autopub":
+                        if not state.mqtt_client or not state.mqtt_client.is_connected:
+                            raise ConnectionError("MQTT client is not connected.")
+                        enable = bool(body.get("enable", not state.mqtt_autopub_on))
+                        if enable:
+                            if state.mqtt_autopub:
+                                state.mqtt_autopub.stop()
+                            pat = str(body.get("pattern") or "json_sensor").lower()
+                            if pat not in MQTT_SIM_PATTERNS:
+                                pat = "json_sensor"
+                            ap = MqttAutoPublisher(
+                                client=state.mqtt_client,
+                                topic=str(body.get("topic") or "gbscanner/sensor"),
+                                pattern=pat,
+                                payload_template=str(body.get("template") or '{"val":{val},"seq":{seq}}'),
+                                min_val=float(body.get("min_val", 0.0)),
+                                max_val=float(body.get("max_val", 100.0)),
+                                interval_sec=max(0.2, float(body.get("interval", 1.0))),
+                            )
+                            ap.start()
+                            ap.step()
+                            state.mqtt_autopub = ap
+                            state.mqtt_autopub_on = True
+                        else:
+                            if state.mqtt_autopub:
+                                state.mqtt_autopub.stop()
+                                state.mqtt_autopub = None
+                            state.mqtt_autopub_on = False
+                        self._send_json(200, {"ok": True, "autopub_on": state.mqtt_autopub_on})
+                    elif p == "/api/mqtt/broker/start":
+                        self._send_json(200, state.start_mqtt_broker(body))
+                    elif p == "/api/mqtt/broker/stop":
+                        state.stop_mqtt_broker()
+                        self._send_json(200, {"ok": True})
+                    elif p == "/api/mqtt/broker/publish":
+                        if not state.mqtt_broker or not state.mqtt_broker.is_running:
+                            raise ConnectionError("Mini MQTT Broker is not running.")
+                        state.mqtt_broker.publish_from_broker(
+                            str(body.get("topic") or "gbscanner/broker"),
+                            str(body.get("payload") or ""),
+                        )
+                        self._send_json(200, {"ok": True})
+                    elif p == "/api/rest/client/start":
+                        self._send_json(200, state.start_rest_client(body))
+                    elif p == "/api/rest/client/stop":
+                        state.stop_rest_client()
+                        self._send_json(200, {"ok": True})
+                    elif p == "/api/rest/client/clear":
+                        with state._lock:
+                            state.rest_records.clear()
+                        self._send_json(200, {"ok": True})
+                    elif p == "/api/rest/server/start":
+                        self._send_json(200, state.start_rest_server(body))
+                    elif p == "/api/rest/server/stop":
+                        state.stop_rest_server()
+                        self._send_json(200, {"ok": True})
+                    elif p == "/api/rest/server/route":
+                        if not state.rest_server or not state.rest_server.is_running:
+                            raise ConnectionError("Mock REST Server is not running.")
+                        state.rest_server.set_route(
+                            str(body.get("path") or "/api/custom"),
+                            str(body.get("body") or '{"ok":true}'),
+                            status_code=int(body.get("status_code", state.rest_server.status_code)),
+                        )
+                        self._send_json(200, state.get_rest_server_status())
+                    elif p == "/api/ws/server/start":
+                        self._send_json(200, state.start_ws_server(body))
+                    elif p == "/api/ws/server/stop":
+                        state.stop_ws_server()
+                        self._send_json(200, {"ok": True})
+                    elif p == "/api/ws/server/broadcast":
+                        if not state.ws_server or not state.ws_server.is_running:
+                            raise ConnectionError("WebSocket Server is not running.")
+                        cnt = state.ws_server.broadcast_text(str(body.get("text") or ""))
+                        self._send_json(200, {"ok": True, "sent_to": cnt})
+                    elif p == "/api/ws/server/push":
+                        if not state.ws_server or not state.ws_server.is_running:
+                            raise ConnectionError("WebSocket Server is not running.")
+                        txt = state.ws_server.push_simulated_once()
+                        self._send_json(200, {"ok": True, "payload": txt})
+                    elif p == "/api/ws/client/connect":
+                        self._send_json(200, state.connect_ws_client(body))
+                    elif p == "/api/ws/client/disconnect":
+                        state.disconnect_ws_client()
+                        self._send_json(200, {"ok": True})
+                    elif p == "/api/ws/client/send":
+                        if not state.ws_client or not state.ws_client.is_connected:
+                            raise ConnectionError("WebSocket Client is not connected.")
+                        state.ws_client.send_text(str(body.get("text") or ""))
+                        self._send_json(200, {"ok": True})
+                    elif p == "/api/ws/client/ping":
+                        if not state.ws_client or not state.ws_client.is_connected:
+                            raise ConnectionError("WebSocket Client is not connected.")
+                        state.ws_client.send_ping()
+                        self._send_json(200, {"ok": True})
+                    elif p == "/api/bacnet/scan/start":
+                        self._send_json(200, state.start_bacnet_scan(body))
+                    elif p == "/api/bacnet/scan/stop":
+                        state.stop_bacnet_scan()
+                        self._send_json(200, {"ok": True})
+                    elif p == "/api/bacnet/objects":
+                        self._send_json(200, state.read_bacnet_objects(body))
+                    elif p == "/api/bacnet/poll/start":
+                        self._send_json(200, state.start_bacnet_poll(body))
+                    elif p == "/api/bacnet/poll/stop":
+                        state.stop_bacnet_poll()
+                        self._send_json(200, {"ok": True})
+                    elif p == "/api/bacnet/write":
+                        self._send_json(200, state.write_bacnet_point(body))
+                    elif p == "/api/bacnet/sim/start":
+                        self._send_json(200, state.start_bacnet_sim(body))
+                    elif p == "/api/bacnet/sim/stop":
+                        state.stop_bacnet_sim()
+                        self._send_json(200, {"ok": True})
+                    elif p == "/api/bacnet/sim/set":
+                        self._send_json(200, state.set_bacnet_sim_point(body))
+                    elif p == "/api/eip/scan/start":
+                        self._send_json(200, state.start_eip_scan(body))
+                    elif p == "/api/eip/scan/stop":
+                        state.stop_eip_scan()
+                        self._send_json(200, {"ok": True})
+                    elif p == "/api/eip/poll/start":
+                        self._send_json(200, state.start_eip_poll(body))
+                    elif p == "/api/eip/poll/stop":
+                        state.stop_eip_poll()
+                        self._send_json(200, {"ok": True})
+                    elif p == "/api/eip/write":
+                        self._send_json(200, state.write_eip_target(body))
+                    elif p == "/api/eip/sim/start":
+                        self._send_json(200, state.start_eip_sim(body))
+                    elif p == "/api/eip/sim/stop":
+                        state.stop_eip_sim()
+                        self._send_json(200, {"ok": True})
+                    elif p == "/api/eip/sim/set":
+                        self._send_json(200, state.set_eip_sim_tag(body))
+                    elif p == "/api/trend/source":
+                        src = str(body.get("source") or "modbus")
+                        signed = body.get("mb_signed")
+                        scale = body.get("mb_scale")
+                        self._send_json(200, state.select_trend_source(src, signed=signed, scale=scale))
+                    elif p == "/api/trend/record/start":
+                        if state.trend_session.is_playback:
+                            raise ValueError("Cannot record while viewing a static CSV file.")
+                        fp = state.trend_session.start_record(record_dir=state.record_dir)
+                        self._send_json(200, {"ok": True, "filepath": fp, "filename": os.path.basename(fp)})
+                    elif p == "/api/trend/record/stop":
+                        fp, rows = state.trend_session.stop_record()
+                        self._send_json(200, {"ok": True, "filepath": fp, "filename": os.path.basename(fp) if fp else None, "rows": rows})
+                    elif p == "/api/trend/clear":
+                        state.trend_session.clear_samples()
+                        self._send_json(200, {"ok": True})
+                    elif p == "/api/trend/filter":
+                        tokens = state.trend_session.set_channel_filter(str(body.get("filter") or ""))
+                        self._send_json(200, {"ok": True, "filter": tokens})
+                    elif p == "/api/trend/csv/load":
+                        raw_path = str(body.get("path") or "").strip()
+                        raw_file = str(body.get("file") or "").strip()
+                        target_path = os.path.join(state.record_dir, os.path.basename(raw_file)) if raw_file else raw_path
+                        session = load_trend_from_csv(target_path)
+                        with state._lock:
+                            if state.trend_session.is_recording:
+                                state.trend_session.stop_record()
+                            state.trend_source = "csv"
+                            state.trend_session = session
+                        self._send_json(200, state.get_trend_data(window=0))
+                    else:
+                        self._send_json(404, {"error": f"Unknown endpoint: {p}"})
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
+
+        httpd = _WebReusableHTTPServer((self.bind_ip, self.port), _Handler)
+        self._httpd = httpd
+        self.bound_address = (httpd.server_address[0], int(httpd.server_address[1]))
+        self._running = True
+        self._thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.2}, daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._running = False
+        self.state.stop_all()
+        if self._httpd is not None:
+            try:
+                self._httpd.shutdown()
+                self._httpd.server_close()
+            except OSError:
+                pass
+            self._httpd = None
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=1.5)
+        self._thread = None
+
 # === tui.py ===
 """Cross-platform zero-dependency interactive ANSI TUI for GBScanner."""
 
@@ -11640,7 +18607,9 @@ class ScannerTUI:
         workers: int = 96,
         do_snmp: bool = False,
         initial_trend_csv: Optional[str] = None,
+        lang: str = "en",
     ) -> None:
+        self.lang: str = "vi" if str(lang).strip().lower() == "vi" else "en"
         self.scanner = IPScanner()
         self.interfaces: List[NetworkInterface] = detect_local_interfaces()
         self.target_spec: str = initial_target or (
@@ -11796,6 +18765,7 @@ class ScannerTUI:
         # MQTT Broker Scanner view state
         self.mqtt_scan_target: str = self.target_spec or "127.0.0.1"
         self.mqtt_scan_port: int = 1883
+        self.mqtt_scan_version: str = "auto"
         self.mqtt_scan_tls: bool = False
         self.mqtt_scan_tls_verify: bool = False
         self.mqtt_scan_user: str = ""
@@ -11819,6 +18789,10 @@ class ScannerTUI:
         # MQTT Client (Sub / Pub / Auto-Publish) view state
         self.mqtt_cli_host: str = "127.0.0.1"
         self.mqtt_cli_port: int = 1883
+        self.mqtt_cli_version: str = "auto"
+        self.mqtt_cli_content_type: str = ""
+        self.mqtt_cli_msg_expiry: int = 0
+        self.mqtt_cli_user_props: str = ""
         self.mqtt_cli_tls: bool = False
         self.mqtt_cli_tls_verify: bool = False
         self.mqtt_cli_id: str = ""
@@ -11867,6 +18841,115 @@ class ScannerTUI:
         # REST API & WebSocket Sub-menu cursors
         self.rest_menu_cursor: int = 0
         self.ws_menu_cursor: int = 0
+        self.bac_menu_cursor: int = 0
+        self.eip_menu_cursor: int = 0
+
+        # BACnet/IP Discovery / Poll / Simulator state
+        self.bac_scan_target: str = "255.255.255.255"
+        self.bac_scan_port: int = BACNET_DEFAULT_PORT
+        self.bac_scan_timeout: float = 2.0
+        self.bac_scan_low: str = ""
+        self.bac_scan_high: str = ""
+        self.bac_scan_enrich: bool = True
+        self.bac_scan_setup_cursor: int = 0
+        self.bac_scan_origin: str = "bacnet_menu"
+        self.bac_scan_form: dict = {}
+        self._sync_bac_scan_form()
+        self.bac_scan_result: Optional[BacnetScanResult] = None
+        self.bac_scanning: bool = False
+        self.bac_scan_cancel: Optional[threading.Event] = None
+        self.bac_scan_thread: Optional[threading.Thread] = None
+        self.bac_scan_idx: int = 0
+        self.bac_scan_list_scroll: int = 0
+        self.bac_scan_detail_scroll: int = 0
+        self.bac_scan_objects: Dict[int, List[BacnetObjectPoint]] = {}
+
+        self.bac_poll_ip: str = "127.0.0.1"
+        self.bac_poll_port: int = BACNET_DEFAULT_PORT
+        self.bac_poll_points: str = "AI:0, AI:1, AV:0, BI:0"
+        self.bac_poll_interval: float = 1.0
+        self.bac_poll_count: int = 0
+        self.bac_poll_timeout: float = 1.5
+        self.bac_poll_setup_cursor: int = 0
+        self.bac_poll_origin: str = "bacnet_menu"
+        self.bac_poll_form: dict = {}
+        self._sync_bac_poll_form()
+        self.bac_poll_result: Optional[BacnetPollResult] = None
+        self.bac_polling: bool = False
+        self.bac_poll_cancel: Optional[threading.Event] = None
+        self.bac_poll_thread: Optional[threading.Thread] = None
+        self.bac_poll_idx: int = 0
+        self.bac_poll_list_scroll: int = 0
+        self.bac_poll_detail_scroll: int = 0
+        self.bac_poll_prompt: bool = False
+        self.bac_poll_prompt_buf: str = ""
+
+        self.bac_sim_bind: str = "0.0.0.0"
+        self.bac_sim_port: int = BACNET_DEFAULT_PORT
+        self.bac_sim_dev_id: int = 1234
+        self.bac_sim_name: str = "GBScanner-HVAC-Sim"
+        self.bac_sim_pattern: str = "sine"
+        self.bac_sim_interval: float = 0.8
+        self.bac_sim_setup_cursor: int = 0
+        self.bac_sim_origin: str = "bacnet_menu"
+        self.bac_sim_form: dict = {}
+        self._sync_bac_sim_form()
+        self.bac_sim_device: Optional[BacnetSimDevice] = None
+        self.bac_sim_pt_idx: int = 0
+        self.bac_sim_prompt: bool = False
+        self.bac_sim_prompt_buf: str = ""
+
+        # EtherNet/IP Discovery / Poll / Simulator state
+        self.eip_scan_target: str = "255.255.255.255"
+        self.eip_scan_port: int = EIP_DEFAULT_PORT
+        self.eip_scan_timeout: float = 2.0
+        self.eip_scan_setup_cursor: int = 0
+        self.eip_scan_origin: str = "eip_menu"
+        self.eip_scan_form: dict = {}
+        self._sync_eip_scan_form()
+        self.eip_scan_result: Optional[EipScanResult] = None
+        self.eip_scanning: bool = False
+        self.eip_scan_cancel: Optional[threading.Event] = None
+        self.eip_scan_thread: Optional[threading.Thread] = None
+        self.eip_scan_idx: int = 0
+        self.eip_scan_list_scroll: int = 0
+        self.eip_scan_detail_scroll: int = 0
+
+        self.eip_poll_ip: str = "127.0.0.1"
+        self.eip_poll_port: int = EIP_DEFAULT_PORT
+        self.eip_poll_mode: str = "tag"
+        self.eip_poll_targets: str = "Temp_C, Pressure_Bar, Speed_RPM, Setpoint"
+        self.eip_poll_slot: str = ""
+        self.eip_poll_interval: float = 1.0
+        self.eip_poll_count: int = 0
+        self.eip_poll_timeout: float = 2.0
+        self.eip_poll_setup_cursor: int = 0
+        self.eip_poll_origin: str = "eip_menu"
+        self.eip_poll_form: dict = {}
+        self._sync_eip_poll_form()
+        self.eip_poll_result: Optional[EipPollResult] = None
+        self.eip_polling: bool = False
+        self.eip_poll_cancel: Optional[threading.Event] = None
+        self.eip_poll_thread: Optional[threading.Thread] = None
+        self.eip_poll_idx: int = 0
+        self.eip_poll_list_scroll: int = 0
+        self.eip_poll_detail_scroll: int = 0
+        self.eip_poll_prompt: bool = False
+        self.eip_poll_prompt_buf: str = ""
+
+        self.eip_sim_bind: str = "0.0.0.0"
+        self.eip_sim_port: int = EIP_DEFAULT_PORT
+        self.eip_sim_name: str = "GBScanner-EIP-Sim"
+        self.eip_sim_pattern: str = "sine"
+        self.eip_sim_interval: float = 0.8
+        self.eip_sim_setup_cursor: int = 0
+        self.eip_sim_origin: str = "eip_menu"
+        self.eip_sim_form: dict = {}
+        self._sync_eip_sim_form()
+        self.eip_sim_device: Optional[EipSimDevice] = None
+        self.eip_sim_tag_idx: int = 0
+        self.eip_sim_prompt: bool = False
+        self.eip_sim_prompt_buf: str = ""
 
         # REST API Client view state
         self.rest_method: str = "GET"
@@ -11991,6 +19074,15 @@ class ScannerTUI:
     def _set_status(self, msg: str) -> None:
         self.status_message = msg
         self.status_ts = time.monotonic()
+
+    def _tr(self, en_text: str, vi_text: str) -> str:
+        return en_text if self.lang == "en" else vi_text
+
+    def _toggle_lang(self) -> None:
+        self.lang = "vi" if self.lang == "en" else "en"
+        self._set_status(
+            "Language switched to English (EN)." if self.lang == "en" else "Đã chuyển giao diện sang Tiếng Việt (VI)."
+        )
 
     def _active_ports(self) -> List[int]:
         if self.custom_ports is not None:
@@ -12332,6 +19424,12 @@ class ScannerTUI:
         self._stop_rest_server()
         self._stop_ws_server()
         self._disconnect_ws_client()
+        self._stop_bac_scan()
+        self._stop_bac_poll()
+        self._stop_bac_sim()
+        self._stop_eip_scan()
+        self._stop_eip_poll()
+        self._stop_eip_sim()
 
     # --- Live Trend & CSV Recorder Controllers (All Protocols) ---
 
@@ -12381,6 +19479,14 @@ class ScannerTUI:
             return "ws_client", f"WebSocket Client Trend ({self.ws_cli_url})"
         if source == "ws_server":
             return "ws_server", f"WebSocket Server Trend ({self.ws_srv_bind_ip}:{self.ws_srv_port}{self.ws_srv_path})"
+        if source == "bacnet":
+            return "bacnet", f"BACnet/IP Poller Trend ({self.bac_poll_ip}:{self.bac_poll_port})"
+        if source == "bacnet_sim":
+            return "bacnet_sim", f"BACnet/IP Sim Trend (Dev {self.bac_sim_dev_id} @{self.bac_sim_port})"
+        if source == "eip":
+            return "eip", f"EtherNet/IP Poller Trend ({self.eip_poll_ip}:{self.eip_poll_port})"
+        if source == "eip_sim":
+            return "eip_sim", f"EtherNet/IP Sim Trend ({self.eip_sim_name} @{self.eip_sim_port})"
         return "generic", "Live Trend"
 
     def _backfill_trend_from_source(self, source: str, session: TrendSession) -> None:
@@ -12459,6 +19565,26 @@ class ScannerTUI:
                 fields = extract_numeric_fields(m.payload_text)
                 if fields:
                     session.add_sample(dict(fields), timestamp_iso=m.timestamp, mono_ts=base_m - (n - 1 - idx) * 0.2)
+        elif source == "bacnet":
+            with self._lock:
+                samples_bac = list(self.bac_poll_result.samples) if self.bac_poll_result else []
+            n = len(samples_bac)
+            for idx, s in enumerate(samples_bac):
+                vals = {k: float(v) for k, v in s.values.items() if isinstance(v, (int, float))}
+                if vals:
+                    session.add_sample(vals, timestamp_iso=s.timestamp, mono_ts=base_m - (n - 1 - idx))
+        elif source == "bacnet_sim":
+            self._sample_bacnet_sim_trend(force=True)
+        elif source == "eip":
+            with self._lock:
+                samples_eip = list(self.eip_poll_result.samples) if self.eip_poll_result else []
+            n = len(samples_eip)
+            for idx, s in enumerate(samples_eip):
+                vals = {k: float(v) for k, v in s.values.items() if isinstance(v, (int, float))}
+                if vals:
+                    session.add_sample(vals, timestamp_iso=s.timestamp, mono_ts=base_m - (n - 1 - idx))
+        elif source == "eip_sim":
+            self._sample_eip_sim_trend(force=True)
 
     def _open_trend_view(self, source: str) -> None:
         proto, title = self._trend_source_meta(source)
@@ -12556,6 +19682,46 @@ class ScannerTUI:
             for i, v in enumerate(raw_vals)
         }
         ts.add_sample(vals)
+
+    def _feed_trend_bacnet_sample(self, sample: BacnetPollSample) -> None:
+        ts = self.trend_session
+        if ts is None or self.trend_source != "bacnet":
+            return
+        vals = {k: float(v) for k, v in sample.values.items() if isinstance(v, (int, float))}
+        if vals:
+            ts.add_sample(vals, timestamp_iso=sample.timestamp)
+
+    def _sample_bacnet_sim_trend(self, force: bool = False) -> None:
+        ts = self.trend_session
+        if ts is None or self.trend_source != "bacnet_sim" or not self.bac_sim_device:
+            return
+        now = time.monotonic()
+        if not force and (now - self.trend_last_sim_ts) < 0.35:
+            return
+        self.trend_last_sim_ts = now
+        vals = self.bac_sim_device.get_numeric_snapshot()
+        if vals:
+            ts.add_sample(vals)
+
+    def _feed_trend_eip_sample(self, sample: EipPollSample) -> None:
+        ts = self.trend_session
+        if ts is None or self.trend_source != "eip":
+            return
+        vals = {k: float(v) for k, v in sample.values.items() if isinstance(v, (int, float))}
+        if vals:
+            ts.add_sample(vals, timestamp_iso=sample.timestamp)
+
+    def _sample_eip_sim_trend(self, force: bool = False) -> None:
+        ts = self.trend_session
+        if ts is None or self.trend_source != "eip_sim" or not self.eip_sim_device:
+            return
+        now = time.monotonic()
+        if not force and (now - self.trend_last_sim_ts) < 0.35:
+            return
+        self.trend_last_sim_ts = now
+        vals = self.eip_sim_device.get_numeric_snapshot()
+        if vals:
+            ts.add_sample(vals)
 
     def _feed_trend_mqtt_client_msg(self, msg: MqttMessage) -> None:
         ts = self.trend_session
@@ -12768,6 +19934,7 @@ class ScannerTUI:
         return [
             {"key": "target_spec", "section": "1. Target & Protocol", "label": "Target IP / CIDR", "kind": "text", "hint": "IP, CIDR (192.168.1.0/24), or range (192.168.1.1-50)"},
             {"key": "port", "section": "1. Target & Protocol", "label": "TCP Port", "kind": "int", "hint": "1883 (TCP) or 8883 (TLS)"},
+            {"key": "version", "section": "1. Target & Protocol", "label": "MQTT Version", "kind": "choice", "hint": "←/→ AUTO (5.0 -> 3.1.1), 5.0, or 3.1.1"},
             {"key": "use_tls", "section": "1. Target & Protocol", "label": "Use TLS / SSL", "kind": "choice", "hint": "←/→ NO (mqtt://) or YES (mqtts://)"},
             {"key": "tls_verify", "section": "1. Target & Protocol", "label": "Verify TLS Cert", "kind": "choice", "hint": "←/→ NO (allow self-signed) or YES"},
             {"key": "username", "section": "2. Auth Probe (Optional)", "label": "Username", "kind": "text", "hint": "Leave empty to test Anonymous access"},
@@ -12841,6 +20008,7 @@ class ScannerTUI:
                     timeout=timeout,
                     workers=workers,
                     check_sys=check_sys,
+                    version=self.mqtt_scan_version,
                     on_found=_on_found,
                     on_progress=_on_progress,
                     cancel_event=cancel_ev,
@@ -12862,7 +20030,10 @@ class ScannerTUI:
         self._set_status(f"Scanning MQTT brokers on {target} (port {port})...")
 
     def _cycle_mqtt_scan_field(self, key: str, step: int) -> None:
-        if key == "use_tls":
+        if key == "version":
+            idx = (MQTT_VERSIONS.index(self.mqtt_scan_version) + step) % len(MQTT_VERSIONS)
+            self.mqtt_scan_version = MQTT_VERSIONS[idx]
+        elif key == "use_tls":
             self.mqtt_scan_tls = not self.mqtt_scan_tls
             cur_p = (self.mqtt_scan_form.get("port") or "").strip()
             if self.mqtt_scan_tls and cur_p == "1883":
@@ -12924,6 +20095,8 @@ class ScannerTUI:
         self.mqtt_cli_host = sel.ip
         self.mqtt_cli_port = sel.port
         self.mqtt_cli_tls = sel.use_tls
+        if sel.protocol_version in ("5.0", "3.1.1"):
+            self.mqtt_cli_version = sel.protocol_version
         self._sync_mqtt_client_form_from_state()
         self.mqtt_cli_origin = "mqtt_scan"
         self.mqtt_cli_setup_cursor = 0
@@ -12943,6 +20116,9 @@ class ScannerTUI:
             "sub_topics": self.mqtt_cli_sub_topics,
             "pub_topic": self.mqtt_cli_pub_topic,
             "pub_payload": self.mqtt_cli_pub_payload,
+            "content_type": self.mqtt_cli_content_type,
+            "msg_expiry": str(self.mqtt_cli_msg_expiry),
+            "user_props": self.mqtt_cli_user_props,
             "min_val": str(self.mqtt_cli_min_val),
             "max_val": str(self.mqtt_cli_max_val),
             "tick": str(self.mqtt_cli_tick),
@@ -12952,6 +20128,7 @@ class ScannerTUI:
         return [
             {"key": "host", "section": "1. Broker Connection", "label": "Broker Host / IP", "kind": "text", "hint": "IP or hostname (e.g. 127.0.0.1, test.mosquitto.org)"},
             {"key": "port", "section": "1. Broker Connection", "label": "TCP Port", "kind": "int", "hint": "1883 (TCP) or 8883 (TLS)"},
+            {"key": "version", "section": "1. Broker Connection", "label": "MQTT Version", "kind": "choice", "hint": "←/→ AUTO (5.0 -> 3.1.1), 5.0, or 3.1.1"},
             {"key": "use_tls", "section": "1. Broker Connection", "label": "Use TLS / SSL", "kind": "choice", "hint": "←/→ NO or YES"},
             {"key": "tls_verify", "section": "1. Broker Connection", "label": "Verify TLS Cert", "kind": "choice", "hint": "←/→ NO (self-signed OK) or YES"},
             {"key": "client_id", "section": "1. Broker Connection", "label": "Client ID", "kind": "text", "hint": "Leave empty for auto-generated ID"},
@@ -12964,6 +20141,9 @@ class ScannerTUI:
             {"key": "pub_payload", "section": "3. Publish & Auto-Sim", "label": "Payload Template", "kind": "text", "hint": "Text or template with {val}, {seq}, {ts}"},
             {"key": "pub_qos", "section": "3. Publish & Auto-Sim", "label": "Publish QoS", "kind": "choice", "hint": "←/→ QoS 0 or QoS 1"},
             {"key": "pub_retain", "section": "3. Publish & Auto-Sim", "label": "Retain Flag", "kind": "choice", "hint": "←/→ NO or YES"},
+            {"key": "content_type", "section": "3. Publish & Auto-Sim", "label": "v5 Content-Type", "kind": "text", "hint": "MQTT 5.0 optional (e.g. application/json)"},
+            {"key": "msg_expiry", "section": "3. Publish & Auto-Sim", "label": "v5 Msg Expiry (s)", "kind": "int", "hint": "MQTT 5.0 message expiry seconds (0 = none)"},
+            {"key": "user_props", "section": "3. Publish & Auto-Sim", "label": "v5 User Props", "kind": "text", "hint": "MQTT 5.0 key=value pairs (e.g. site=A1, unit=C)"},
             {"key": "pattern", "section": "3. Publish & Auto-Sim", "label": "Auto-Pub Pattern", "kind": "choice", "hint": "←/→ static / increment / sine / random / json_sensor"},
             {"key": "min_val", "section": "3. Publish & Auto-Sim", "label": "Sim Min Value", "kind": "float", "hint": "Minimum generated value"},
             {"key": "max_val", "section": "3. Publish & Auto-Sim", "label": "Sim Max Value", "kind": "float", "hint": "Maximum generated value"},
@@ -13009,6 +20189,10 @@ class ScannerTUI:
                 tls_verify=self.mqtt_cli_tls_verify,
                 timeout=max(self.timeout, 2.0),
                 on_message=self._feed_trend_mqtt_client_msg,
+                version=self.mqtt_cli_version,
+                content_type=self.mqtt_cli_content_type,
+                message_expiry=self.mqtt_cli_msg_expiry,
+                user_properties=parse_mqtt_user_props(self.mqtt_cli_user_props),
             )
             client.connect()
             topics = parse_mqtt_topics_spec(self.mqtt_cli_sub_topics)
@@ -13041,7 +20225,10 @@ class ScannerTUI:
             return False
 
     def _cycle_mqtt_client_field(self, key: str, step: int) -> None:
-        if key == "use_tls":
+        if key == "version":
+            idx = (MQTT_VERSIONS.index(self.mqtt_cli_version) + step) % len(MQTT_VERSIONS)
+            self.mqtt_cli_version = MQTT_VERSIONS[idx]
+        elif key == "use_tls":
             self.mqtt_cli_tls = not self.mqtt_cli_tls
             cur_p = (self.mqtt_cli_form.get("port") or "").strip()
             if self.mqtt_cli_tls and cur_p == "1883":
@@ -13095,6 +20282,9 @@ class ScannerTUI:
             self.mqtt_cli_sub_topics = (self.mqtt_cli_form.get("sub_topics") or "").strip()
             self.mqtt_cli_pub_topic = (self.mqtt_cli_form.get("pub_topic") or "gbscanner/test").strip() or "gbscanner/test"
             self.mqtt_cli_pub_payload = self.mqtt_cli_form.get("pub_payload") or ""
+            self.mqtt_cli_content_type = (self.mqtt_cli_form.get("content_type") or "").strip()
+            self.mqtt_cli_msg_expiry = max(0, int((self.mqtt_cli_form.get("msg_expiry") or "0").strip() or "0"))
+            self.mqtt_cli_user_props = (self.mqtt_cli_form.get("user_props") or "").strip()
             self.mqtt_cli_min_val = min_v
             self.mqtt_cli_max_val = max_v
             self.mqtt_cli_tick = tick
@@ -14477,6 +21667,48 @@ class ScannerTUI:
         if self.mode == "ws_client":
             return self._handle_ws_client_key(key)
 
+        if self.mode == "bacnet_menu":
+            return self._handle_bacnet_menu_key(key)
+
+        if self.mode == "bacnet_scan_setup":
+            return self._handle_bacnet_scan_setup_key(key)
+
+        if self.mode == "bacnet_scan":
+            return self._handle_bacnet_scan_key(key)
+
+        if self.mode == "bacnet_poll_setup":
+            return self._handle_bacnet_poll_setup_key(key)
+
+        if self.mode == "bacnet_poll":
+            return self._handle_bacnet_poll_key(key)
+
+        if self.mode == "bacnet_sim_setup":
+            return self._handle_bacnet_sim_setup_key(key)
+
+        if self.mode == "bacnet_sim":
+            return self._handle_bacnet_sim_key(key)
+
+        if self.mode == "eip_menu":
+            return self._handle_eip_menu_key(key)
+
+        if self.mode == "eip_scan_setup":
+            return self._handle_eip_scan_setup_key(key)
+
+        if self.mode == "eip_scan":
+            return self._handle_eip_scan_key(key)
+
+        if self.mode == "eip_poll_setup":
+            return self._handle_eip_poll_setup_key(key)
+
+        if self.mode == "eip_poll":
+            return self._handle_eip_poll_key(key)
+
+        if self.mode == "eip_sim_setup":
+            return self._handle_eip_sim_setup_key(key)
+
+        if self.mode == "eip_sim":
+            return self._handle_eip_sim_key(key)
+
         if self.mode == "trend":
             return self._handle_trend_key(key)
 
@@ -14493,7 +21725,9 @@ class ScannerTUI:
             return self._handle_ping_key(key)
 
         if self.mode == "help":
-            if key in ("ESC", "ENTER", "0"):
+            if key in ("1", "LEFT", "RIGHT"):
+                self._toggle_lang()
+            elif key in ("ESC", "ENTER", "0"):
                 self.mode = self.help_origin
             return False
 
@@ -14645,16 +21879,16 @@ class ScannerTUI:
 
     def _home_menu_items(self) -> List[Tuple[str, str, str]]:
         return [
-            ("1", "Network Scan", "Quét dải IP / Subnet, cổng TCP, MAC, Banner"),
-            ("2", "Ping IP / Host", "Ping trực tiếp địa chỉ IP hoặc hostname tự gõ"),
-            ("3", "Modbus Tools  ▸", "Sub-menu: [1] Poller  [2] Scan Slaves  [3] Slave Simulator"),
-            ("4", "MQTT Tools    ▸", "Sub-menu: [1] Broker Scan  [2] Client Sub/Pub  [3] Mini Broker"),
-            ("5", "REST API      ▸", "Sub-menu: [1] REST Client (HTTP/HTTPS)  [2] Mock REST Server"),
-            ("6", "WebSocket     ▸", "Sub-menu: [1] WebSocket Server Sim  [2] WebSocket Client"),
-            ("7", "Trend CSV Viewer", "Đọc & xem lại đồ thị Trend từ file CSV (datarecord/ hoặc tùy chọn)"),
-            ("8", "Hardware & NICs ▸", "Sub-menu: [1] Network Cards  [2] USB Ports"),
-            ("9", "Help / Guide", "Hướng dẫn sử dụng & danh sách chức năng"),
-            ("0", "Exit", "Thoát GBScanner"),
+            ("1", "Network Scan", self._tr("Scan IP range / Subnet, TCP ports, MAC, Banners", "Quét dải IP / Subnet, cổng TCP, MAC, Banner")),
+            ("2", "Ping IP / Host", self._tr("Ping a specific IP address or hostname directly", "Ping trực tiếp địa chỉ IP hoặc hostname tự gõ")),
+            ("3", "Modbus Tools  ▸", self._tr("Sub-menu: [1] Poller  [2] Scan Slaves  [3] Slave Simulator", "Sub-menu: [1] Poller  [2] Scan Slaves  [3] Slave Simulator")),
+            ("4", "MQTT Tools    ▸", self._tr("MQTT 3.1.1 & 5.0: [1] Scan  [2] Client Sub/Pub  [3] Mini Broker", "MQTT 3.1.1 & 5.0: [1] Scan  [2] Client Sub/Pub  [3] Mini Broker")),
+            ("5", "REST API      ▸", self._tr("Sub-menu: [1] REST Client (HTTP/HTTPS)  [2] Mock REST Server", "Sub-menu: [1] REST Client (HTTP/HTTPS)  [2] Mock REST Server")),
+            ("6", "WebSocket     ▸", self._tr("Sub-menu: [1] WebSocket Server Sim  [2] WebSocket Client", "Sub-menu: [1] WebSocket Server Sim  [2] WebSocket Client")),
+            ("7", "BACnet/IP     ▸", self._tr("BMS/HVAC UDP/47808: [1] Who-Is Scan  [2] Poll/Write  [3] Simulator", "BMS/HVAC UDP/47808: [1] Quét Who-Is  [2] Đọc/Ghi điểm  [3] Giả lập")),
+            ("8", "EtherNet/IP   ▸", self._tr("ODVA CIP 44818: [1] ListIdentity  [2] Tag/CIP Poll  [3] Simulator", "ODVA CIP 44818: [1] Quét ListIdentity  [2] Tag/CIP  [3] Giả lập")),
+            ("9", "System & Tools▸", self._tr("Trend CSV Viewer, Network Cards, USB Ports, Help / Language (EN/VI)", "Trend CSV Viewer, Card mạng, Cổng USB, Trợ giúp / Ngôn ngữ (EN/VI)")),
+            ("0", "Exit", self._tr("Exit GBScanner", "Thoát GBScanner")),
         ]
 
     def _activate_home_menu_choice(self, num: str) -> bool:
@@ -14680,31 +21914,39 @@ class ScannerTUI:
             self.ws_menu_cursor = 0
             self.mode = "ws_menu"
         elif num == "7":
-            self._open_trend_csv_picker("home_menu")
+            self.bac_menu_cursor = 0
+            self.mode = "bacnet_menu"
         elif num == "8":
+            self.eip_menu_cursor = 0
+            self.mode = "eip_menu"
+        elif num == "9":
             self.hw_menu_cursor = 0
             self.mode = "hw_menu"
-        elif num == "9":
-            self.help_origin = "home_menu"
-            self.mode = "help"
         return False
 
     def _hw_menu_items(self) -> List[Tuple[str, str, str]]:
         return [
-            ("1", "Network Cards", "Kiểm tra trạng thái chi tiết các card mạng hiện tại (IP, MAC, Speed, RX/TX)"),
-            ("2", "USB Ports", "Quét cổng USB & thiết bị kết nối (VID:PID, Driver, COM / ttyUSB)"),
-            ("0", "Back to Main Menu", "Quay về Menu chính"),
+            ("1", "Trend CSV Viewer", self._tr("Open & replay Trend charts from CSV files (datarecord/ or custom)", "Đọc & xem lại đồ thị Trend từ file CSV (datarecord/ hoặc tùy chọn)")),
+            ("2", "Network Cards", self._tr("Inspect all local network adapters (IP, MAC, Speed, RX/TX)", "Kiểm tra trạng thái chi tiết các card mạng hiện tại (IP, MAC, Speed, RX/TX)")),
+            ("3", "USB Ports", self._tr("Scan physical USB ports & connected devices (VID:PID, Driver, COM/ttyUSB)", "Quét cổng USB & thiết bị kết nối (VID:PID, Driver, COM / ttyUSB)")),
+            ("4", "Help / Language", self._tr("User guide & switch language (English / Tiếng Việt)", "Hướng dẫn sử dụng & chuyển đổi ngôn ngữ (EN / VI)")),
+            ("0", "Back to Main Menu", self._tr("Return to Main Menu", "Quay về Menu chính")),
         ]
 
     def _activate_hw_menu_choice(self, num: str) -> bool:
         if num == "0":
             self.mode = "home_menu"
         elif num == "1":
+            self._open_trend_csv_picker("hw_menu")
+        elif num == "2":
             self._refresh_adapters()
             self.mode = "interfaces"
-        elif num == "2":
+        elif num == "3":
             self._refresh_usb()
             self.mode = "usb"
+        elif num == "4":
+            self.help_origin = "hw_menu"
+            self.mode = "help"
         return False
 
     def _handle_hw_menu_key(self, key: str) -> bool:
@@ -14712,12 +21954,14 @@ class ScannerTUI:
         if key in ("0", "ESC"):
             self.mode = "home_menu"
             return False
-        if key in ("1", "2"):
+        if key in ("1", "2", "3", "4"):
             return self._activate_hw_menu_choice(key)
         if key == "UP":
             self.hw_menu_cursor = (self.hw_menu_cursor - 1) % len(items)
         elif key in ("DOWN", "TAB"):
             self.hw_menu_cursor = (self.hw_menu_cursor + 1) % len(items)
+        elif key in ("LEFT", "RIGHT"):
+            self._toggle_lang()
         elif key in ("ENTER", " "):
             return self._activate_hw_menu_choice(items[self.hw_menu_cursor][0])
         return False
@@ -14788,6 +22032,8 @@ class ScannerTUI:
             self.home_menu_cursor = (self.home_menu_cursor - 1) % len(items)
         elif key in ("DOWN", "TAB"):
             self.home_menu_cursor = (self.home_menu_cursor + 1) % len(items)
+        elif key in ("LEFT", "RIGHT"):
+            self._toggle_lang()
         elif key in ("ENTER", " "):
             return self._activate_home_menu_choice(items[self.home_menu_cursor][0])
         return False
@@ -14797,9 +22043,9 @@ class ScannerTUI:
     def _rest_menu_items(self) -> List[Tuple[str, str, str]]:
         srv_tag = " [RUNNING]" if (self.rest_server and self.rest_server.is_running) else ""
         return [
-            ("1", "REST API Client", "Truy vấn HTTP/HTTPS (GET/POST/PUT/PATCH/DELETE, Auth, Headers, JSON)"),
-            ("2", f"Mock REST Server{srv_tag}", "Giả lập HTTP API Server (CORS, JSON biến thiên, Delay, Custom Routes)"),
-            ("0", "Back to Main Menu", "Quay về Menu chính"),
+            ("1", "REST API Client", self._tr("Query HTTP/HTTPS APIs (GET/POST/PUT/PATCH/DELETE, Auth, Headers, JSON)", "Truy vấn HTTP/HTTPS (GET/POST/PUT/PATCH/DELETE, Auth, Headers, JSON)")),
+            ("2", f"Mock REST Server{srv_tag}", self._tr("Simulate HTTP REST API Server (CORS, Dynamic JSON, Delay, Custom Routes)", "Giả lập HTTP API Server (CORS, JSON biến thiên, Delay, Custom Routes)")),
+            ("0", "Back to Main Menu", self._tr("Return to Main Menu", "Quay về Menu chính")),
         ]
 
     def _activate_rest_menu_choice(self, num: str) -> bool:
@@ -15102,9 +22348,9 @@ class ScannerTUI:
         srv_tag = " [RUNNING]" if (self.ws_server and self.ws_server.is_running) else ""
         cli_tag = " [CONNECTED]" if (self.ws_client and self.ws_client.is_connected) else ""
         return [
-            ("1", f"WebSocket Server Sim{srv_tag}", "Giả lập WebSocket Server (ws:// / wss://) cho Web App kết nối realtime"),
-            ("2", f"WebSocket Client{cli_tag}", "Kết nối tới WebSocket Server (ws:// / wss://), gửi & xem message live"),
-            ("0", "Back to Main Menu", "Quay về Menu chính"),
+            ("1", f"WebSocket Server Sim{srv_tag}", self._tr("Simulate RFC 6455 WebSocket Server (ws:// / wss://) for Web Apps", "Giả lập WebSocket Server (ws:// / wss://) cho Web App kết nối realtime")),
+            ("2", f"WebSocket Client{cli_tag}", self._tr("Connect to a WebSocket Server (ws:// / wss://), send & inspect live frames", "Kết nối tới WebSocket Server (ws:// / wss://), gửi & xem message live")),
+            ("0", "Back to Main Menu", self._tr("Return to Main Menu", "Quay về Menu chính")),
         ]
 
     def _activate_ws_menu_choice(self, num: str) -> bool:
@@ -15558,10 +22804,10 @@ class ScannerTUI:
         cli_tag = " [CONNECTED]" if (self.mqtt_client and self.mqtt_client.is_connected) else ""
         brk_tag = " [RUNNING]" if (self.mqtt_broker and self.mqtt_broker.is_running) else ""
         return [
-            ("1", "MQTT Broker Scan", "Quét MQTT Broker online theo IP/CIDR (TCP/TLS, check Auth/Anonymous)"),
-            ("2", f"MQTT Client (Sub/Pub){cli_tag}", "Subscribe topic, Publish thủ công & Auto-Publish dữ liệu cảm biến"),
-            ("3", f"Mini MQTT Broker Sim{brk_tag}", "Giả lập MQTT Broker nội bộ cho thiết bị / máy khác kết nối"),
-            ("0", "Back to Main Menu", "Quay về Menu chính"),
+            ("1", "MQTT Broker Scan", self._tr("Scan online MQTT brokers across IP/CIDR (TCP/TLS, Auth/Anonymous check)", "Quét MQTT Broker online theo IP/CIDR (TCP/TLS, check Auth/Anonymous)")),
+            ("2", f"MQTT Client (Sub/Pub){cli_tag}", self._tr("Subscribe topics, manual Publish & Auto-Publish simulated sensor data", "Subscribe topic, Publish thủ công & Auto-Publish dữ liệu cảm biến")),
+            ("3", f"Mini MQTT Broker Sim{brk_tag}", self._tr("Run built-in multi-client MQTT 3.1.1 Broker for IoT/PLC devices", "Giả lập MQTT Broker nội bộ cho thiết bị / máy khác kết nối")),
+            ("0", "Back to Main Menu", self._tr("Return to Main Menu", "Quay về Menu chính")),
         ]
 
     def _activate_mqtt_menu_choice(self, num: str) -> bool:
@@ -16020,10 +23266,10 @@ class ScannerTUI:
     def _modbus_menu_items(self) -> List[Tuple[str, str, str]]:
         sim_tag = " [RUNNING]" if (self.mb_sim_server and self.mb_sim_server.is_running) else ""
         return [
-            ("1", "Modbus Poller (Master)", "Poll đọc thanh ghi / coil qua Modbus TCP (IP) hoặc RTU (COM)"),
-            ("2", "Modbus Slave Scan", "Quét các Modbus Slave đang online theo IP/CIDR hoặc Slave ID"),
-            ("3", f"Modbus Slave Simulator{sim_tag}", "Giả lập Modbus Slave (TCP / RTU) & giá trị thanh ghi cho máy khác đọc"),
-            ("0", "Back to Main Menu", "Quay về Menu chính"),
+            ("1", "Modbus Poller (Master)", self._tr("Poll registers / coils via Modbus TCP (IP) or RTU (COM/Serial)", "Poll đọc thanh ghi / coil qua Modbus TCP (IP) hoặc RTU (COM)")),
+            ("2", "Modbus Slave Scan", self._tr("Scan online Modbus Slaves across IP/CIDR or Unit/Slave IDs", "Quét các Modbus Slave đang online theo IP/CIDR hoặc Slave ID")),
+            ("3", f"Modbus Slave Simulator{sim_tag}", self._tr("Simulate Modbus Slave (TCP / RTU) registers & coils for external masters", "Giả lập Modbus Slave (TCP / RTU) & giá trị thanh ghi cho máy khác đọc")),
+            ("0", "Back to Main Menu", self._tr("Return to Main Menu", "Quay về Menu chính")),
         ]
 
     def _activate_modbus_menu_choice(self, num: str) -> bool:
@@ -16379,6 +23625,62 @@ class ScannerTUI:
                 export_ws_messages_markdown(msgs, path, title=f"WebSocket Client Log ({self.ws_client.url})")
                 self._set_status(f"Exported WS Client Markdown -> {os.path.abspath(path)}")
                 self.mode = "ws_client"
+            return False
+
+        if self.export_source == "bacnet_scan" and self.bac_scan_result:
+            if key in ("1", "2", "3"):
+                ext, data = (
+                    ("json", export_bacnet_scan_json(self.bac_scan_result)) if key == "1"
+                    else ("csv", export_bacnet_scan_csv(self.bac_scan_result)) if key == "2"
+                    else ("md", export_bacnet_scan_markdown(self.bac_scan_result))
+                )
+                path = f"gbscan_bacnet_scan_{stamp}.{ext}"
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(data)
+                self._set_status(f"Exported BACnet Scan {ext.upper()} -> {os.path.abspath(path)}")
+                self.mode = "bacnet_scan"
+            return False
+
+        if self.export_source == "bacnet_poll" and self.bac_poll_result:
+            if key in ("1", "2", "3"):
+                ext, data = (
+                    ("json", export_bacnet_poll_json(self.bac_poll_result)) if key == "1"
+                    else ("csv", export_bacnet_poll_csv(self.bac_poll_result)) if key == "2"
+                    else ("md", export_bacnet_poll_markdown(self.bac_poll_result))
+                )
+                path = f"gbscan_bacnet_poll_{stamp}.{ext}"
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(data)
+                self._set_status(f"Exported BACnet Poll {ext.upper()} -> {os.path.abspath(path)}")
+                self.mode = "bacnet_poll"
+            return False
+
+        if self.export_source == "eip_scan" and self.eip_scan_result:
+            if key in ("1", "2", "3"):
+                ext, data = (
+                    ("json", export_eip_scan_json(self.eip_scan_result)) if key == "1"
+                    else ("csv", export_eip_scan_csv(self.eip_scan_result)) if key == "2"
+                    else ("md", export_eip_scan_markdown(self.eip_scan_result))
+                )
+                path = f"gbscan_eip_scan_{stamp}.{ext}"
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(data)
+                self._set_status(f"Exported EtherNet/IP Scan {ext.upper()} -> {os.path.abspath(path)}")
+                self.mode = "eip_scan"
+            return False
+
+        if self.export_source == "eip_poll" and self.eip_poll_result:
+            if key in ("1", "2", "3"):
+                ext, data = (
+                    ("json", export_eip_poll_json(self.eip_poll_result)) if key == "1"
+                    else ("csv", export_eip_poll_csv(self.eip_poll_result)) if key == "2"
+                    else ("md", export_eip_poll_markdown(self.eip_poll_result))
+                )
+                path = f"gbscan_eip_poll_{stamp}.{ext}"
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(data)
+                self._set_status(f"Exported EtherNet/IP Poll {ext.upper()} -> {os.path.abspath(path)}")
+                self.mode = "eip_poll"
             return False
 
         nodes = self._filtered_sorted_nodes()
@@ -16965,6 +24267,34 @@ class ScannerTUI:
             return self._build_ws_client_setup(cols, rows)
         if self.mode == "ws_client":
             return self._build_ws_client_view(cols, rows)
+        if self.mode == "bacnet_menu":
+            return self._build_bacnet_menu(cols, rows)
+        if self.mode == "bacnet_scan_setup":
+            return self._build_bacnet_scan_setup(cols, rows)
+        if self.mode == "bacnet_scan":
+            return self._build_bacnet_scan_view(cols, rows)
+        if self.mode == "bacnet_poll_setup":
+            return self._build_bacnet_poll_setup(cols, rows)
+        if self.mode == "bacnet_poll":
+            return self._build_bacnet_poll_view(cols, rows)
+        if self.mode == "bacnet_sim_setup":
+            return self._build_bacnet_sim_setup(cols, rows)
+        if self.mode == "bacnet_sim":
+            return self._build_bacnet_sim_view(cols, rows)
+        if self.mode == "eip_menu":
+            return self._build_eip_menu(cols, rows)
+        if self.mode == "eip_scan_setup":
+            return self._build_eip_scan_setup(cols, rows)
+        if self.mode == "eip_scan":
+            return self._build_eip_scan_view(cols, rows)
+        if self.mode == "eip_poll_setup":
+            return self._build_eip_poll_setup(cols, rows)
+        if self.mode == "eip_poll":
+            return self._build_eip_poll_view(cols, rows)
+        if self.mode == "eip_sim_setup":
+            return self._build_eip_sim_setup(cols, rows)
+        if self.mode == "eip_sim":
+            return self._build_eip_sim_view(cols, rows)
         if self.mode == "trend":
             return self._build_trend_view(cols, rows)
         if self.mode == "trend_csv_picker":
@@ -17697,6 +25027,25 @@ class ScannerTUI:
                 f"    {BOLD}[0]{RESET} Cancel (Esc)",
             ][:rows]
 
+        if self.export_source in ("bacnet_scan", "bacnet_poll", "eip_scan", "eip_poll"):
+            lbl_map = {
+                "bacnet_scan": "BACnet/IP Discovery",
+                "bacnet_poll": "BACnet/IP Poll Samples",
+                "eip_scan": "EtherNet/IP Discovery",
+                "eip_poll": "EtherNet/IP Poll Samples",
+            }
+            return [
+                f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} Export {lbl_map[self.export_source]} {RESET}",
+                "",
+                f"  Choose format to save into current directory ({os.getcwd()}):",
+                "",
+                f"    {BOLD}[1]{RESET} JSON (.json)     — Full structured protocol report",
+                f"    {BOLD}[2]{RESET} CSV (.csv)       — Spreadsheet table",
+                f"    {BOLD}[3]{RESET} Markdown (.md)   — Human-readable report",
+                "",
+                f"    {BOLD}[0]{RESET} Cancel (Esc)",
+            ][:rows]
+
         nodes = self._filtered_sorted_nodes()
         return [
             f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} Export Scan Results ({len(nodes)} nodes) {RESET}",
@@ -17722,30 +25071,32 @@ class ScannerTUI:
         ][:rows]
 
     def _build_help(self, cols: int, rows: int) -> List[str]:
+        lang_tag = f"{FG_BRIGHT_GREEN}English (EN){RESET}" if self.lang == "en" else f"{FG_BRIGHT_YELLOW}Tiếng Việt (VI){RESET}"
         return [
-            f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — Hướng dẫn điều khiển bằng phím số {RESET}",
+            f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — {self._tr('Numeric Navigation Guide & Language', 'Hướng dẫn điều khiển bằng phím số & Ngôn ngữ')} {RESET}",
             "",
-            f"  {BOLD}{FG_CYAN}Menu chính (chọn theo số hoặc ↑/↓ + Enter):{RESET}",
-            "    [1] Network Scan      Quét dải IP / Subnet, cổng TCP, MAC, Banner",
-            "    [2] Ping IP / Host    Ping trực tiếp địa chỉ IP hoặc hostname tự gõ",
-            "    [3] Modbus Tools  ▸   Mở Sub-menu Modbus (Poller / Scan Slaves / Slave Sim)",
-            "    [4] MQTT Tools    ▸   Mở Sub-menu MQTT (Broker Scan / Client Sub-Pub / Mini Broker)",
-            "    [5] REST API      ▸   Mở Sub-menu REST (REST Client HTTP/HTTPS / Mock REST Server)",
-            "    [6] WebSocket     ▸   Mở Sub-menu WebSocket (WS Server Sim cho Web App / WS Client)",
-            "    [7] Network Cards     Xem trạng thái chi tiết các card mạng",
-            "    [8] USB Ports         Quét cổng USB & thiết bị gắn kèm (COM/Serial)",
-            "    [9] Help / Guide      Xem hướng dẫn này",
-            "    [0] Exit / Back       Quay lại menu trước hoặc thoát ở Menu chính",
+            f"  {BOLD}{FG_CYAN}{self._tr('Active Language', 'Ngôn ngữ đang dùng')}:{RESET} {lang_tag}   {DIM}({self._tr('Press [1] or ←/→ to switch EN / VI', 'Nhấn [1] hoặc ←/→ để đổi EN / VI')}){RESET}",
             "",
-            f"  {BOLD}{FG_CYAN}Điều hướng chung trên mọi màn hình:{RESET}",
-            "    [1]..[9]              Chọn chức năng tương ứng trên thanh menu bên dưới",
-            "    [0] hoặc [Esc]        Quay về menu trước (không cần nhớ phím chữ cái)",
-            "    ↑ / ↓  &  PgUp / PgDn Chọn dòng trong bảng & cuộn khung chi tiết",
-            "    ← / →                 Đổi tùy chọn trong form cài đặt (hoặc tăng/giảm giá trị Sim)",
-            "    Enter                 Xác nhận / Mở mục đang chọn",
-            "    Ctrl+C                Thoát nhanh chương trình",
+            f"  {BOLD}{FG_CYAN}{self._tr('Main Menu (press number key or ↑/↓ + Enter):', 'Menu chính (chọn theo số hoặc ↑/↓ + Enter):')}{RESET}",
+            f"    [1] Network Scan      {self._tr('Scan IP range / Subnet, TCP ports, MAC, Banners', 'Quét dải IP / Subnet, cổng TCP, MAC, Banner')}",
+            f"    [2] Ping IP / Host    {self._tr('Ping a specific IP address or hostname directly', 'Ping trực tiếp địa chỉ IP hoặc hostname tự gõ')}",
+            f"    [3] Modbus Tools  ▸   {self._tr('Open Modbus Sub-menu (Poller / Scan Slaves / Slave Sim)', 'Mở Sub-menu Modbus (Poller / Scan Slaves / Slave Sim)')}",
+            f"    [4] MQTT Tools    ▸   {self._tr('MQTT 3.1.1 & 5.0 (Broker Scan / Client Sub-Pub / Dual Mini Broker)', 'MQTT 3.1.1 & 5.0 (Broker Scan / Client Sub-Pub / Mini Broker)')}",
+            f"    [5] REST API      ▸   {self._tr('Open REST Sub-menu (REST Client HTTP/HTTPS / Mock REST Server)', 'Mở Sub-menu REST (REST Client HTTP/HTTPS / Mock REST Server)')}",
+            f"    [6] WebSocket     ▸   {self._tr('Open WebSocket Sub-menu (WS Server Sim / WS Client)', 'Mở Sub-menu WebSocket (WS Server Sim cho Web App / WS Client)')}",
+            f"    [7] BACnet/IP     ▸   {self._tr('BMS/HVAC UDP/47808 (Who-Is Scan / Read-Poll-Write / Device Sim)', 'BMS/HVAC UDP/47808 (Quét Who-Is / Đọc-Poll-Ghi / Giả lập Device)')}",
+            f"    [8] EtherNet/IP   ▸   {self._tr('ODVA CIP 44818 (ListIdentity Scan / Tag-CIP Poll-Write / PLC Sim)', 'ODVA CIP 44818 (Quét ListIdentity / Tag-CIP Poll-Write / Giả lập PLC)')}",
+            f"    [9] System & Tools▸   {self._tr('Trend CSV Viewer, Network Cards, USB Ports, Help / Language', 'Trend CSV Viewer, Card mạng, Cổng USB, Hướng dẫn / Ngôn ngữ')}",
+            f"    [0] Exit / Back       {self._tr('Return to previous menu or exit from Main Menu', 'Quay lại menu trước hoặc thoát ở Menu chính')}",
             "",
-            f"  {DIM}Nhấn [0], [Enter], hoặc [Esc] để quay lại.{RESET}",
+            f"  {BOLD}{FG_CYAN}{self._tr('Global Navigation Keys:', 'Điều hướng chung trên mọi màn hình:')}{RESET}",
+            f"    [1]..[9]              {self._tr('Trigger the matching action on the bottom bar', 'Chọn chức năng tương ứng trên thanh menu bên dưới')}",
+            f"    [0] / [Esc]           {self._tr('Back to previous menu (no letter hotkeys needed)', 'Quay về menu trước (không cần nhớ phím chữ cái)')}",
+            f"    ↑ / ↓  &  PgUp / PgDn {self._tr('Move selection & scroll detail pane / pan CSV Trend', 'Chọn dòng trong bảng & cuộn khung chi tiết / trượt CSV Trend')}",
+            f"    ← / →                 {self._tr('Cycle setup choices, inc/dec Sim value, switch EN/VI on Main Menu', 'Đổi tùy chọn cài đặt, tăng/giảm Sim, đổi EN/VI ở Menu chính')}",
+            f"    Enter / Ctrl+C        {self._tr('Confirm selection / Quick exit', 'Xác nhận / Thoát nhanh chương trình')}",
+            "",
+            f"  {DIM}{self._tr('Press [1] or ←/→ to toggle EN/VI · Press [0], [Enter], or [Esc] to return.', 'Nhấn [1] hoặc ←/→ để đổi EN/VI · Nhấn [0], [Enter], hoặc [Esc] để quay lại.')}{RESET}",
         ][:rows]
 
     # --- Modbus Poller Views ---
@@ -18512,25 +25863,26 @@ class ScannerTUI:
         items = self._home_menu_items()
         self.home_menu_cursor = max(0, min(self.home_menu_cursor, len(items) - 1))
 
+        lang_badge = f"{FG_BRIGHT_YELLOW}[LANG: {self.lang.upper()} · ←/→]{RESET}"
         header = [
-            f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — MAIN MENU {RESET}",
+            f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — MAIN MENU {RESET}  {lang_badge}",
             f"{DIM}{'-' * cols}{RESET}",
         ]
         msg_line = (
             f"{FG_BRIGHT_YELLOW}>> {self.status_message}{RESET}"
             if self.status_message and (time.monotonic() - self.status_ts) < 10.0
-            else f"{DIM}Nhấn phím số [1]..[9] để mở chức năng (hoặc ↑/↓ + Enter)  |  [0] Thoát{RESET}"
+            else f"{DIM}{self._tr('Press [1]..[9] to open tool (or ↑/↓ + Enter)  |  ←/→ Switch EN/VI  |  [0] Exit', 'Nhấn phím số [1]..[9] để mở chức năng (hoặc ↑/↓ + Enter)  |  ←/→ Đổi EN/VI  |  [0] Thoát')}{RESET}"
         )
         keys = (
             f"{BOLD}[1]{RESET}Net {BOLD}[2]{RESET}Ping {BOLD}[3]{RESET}Modbus {BOLD}[4]{RESET}MQTT "
-            f"{BOLD}[5]{RESET}REST {BOLD}[6]{RESET}WS {BOLD}[7]{RESET}Cards {BOLD}[8]{RESET}USB {BOLD}[9]{RESET}Help {BOLD}[0]{RESET}Exit"
+            f"{BOLD}[5]{RESET}REST {BOLD}[6]{RESET}WS {BOLD}[7]{RESET}CSV {BOLD}[8]{RESET}HW {BOLD}[9]{RESET}Help/Lang {BOLD}[0]{RESET}Exit"
         )
         footer = [f"{DIM}{'-' * cols}{RESET}", msg_line, f"{BG_DARK}{FG_BRIGHT_WHITE} {keys}{RESET}"]
         body_rows = max(8, rows - len(header) - len(footer))
 
         doc: List[str] = [
             "",
-            f"  {BOLD}{FG_BRIGHT_CYAN}Chọn chức năng (gõ phím số tương ứng):{RESET}",
+            f"  {BOLD}{FG_BRIGHT_CYAN}{self._tr('Select a tool (press matching number key):', 'Chọn chức năng (gõ phím số tương ứng):')}{RESET}",
             "",
         ]
         for idx, (num, title, desc) in enumerate(items):
@@ -18548,15 +25900,15 @@ class ScannerTUI:
             iface_summary = ", ".join(f"{i.name}:{i.ip}" for i in self.interfaces[:3])
             doc.extend(["", f"  {DIM}Local IPv4: {iface_summary}{RESET}"])
         if self.mb_sim_server and self.mb_sim_server.is_running:
-            doc.append(f"  {FG_BRIGHT_GREEN}● Modbus Slave Simulator đang chạy nền (vào [3] → [3] để xem/dừng){RESET}")
+            doc.append(f"  {FG_BRIGHT_GREEN}● {self._tr('Modbus Slave Simulator running in background ([3] → [3])', 'Modbus Slave Simulator đang chạy nền (vào [3] → [3] để xem/dừng)')}{RESET}")
         if self.mqtt_broker and self.mqtt_broker.is_running:
-            doc.append(f"  {FG_BRIGHT_GREEN}● Mini MQTT Broker đang chạy nền (vào [4] → [3] để xem/dừng){RESET}")
+            doc.append(f"  {FG_BRIGHT_GREEN}● {self._tr('Mini MQTT Broker running in background ([4] → [3])', 'Mini MQTT Broker đang chạy nền (vào [4] → [3] để xem/dừng)')}{RESET}")
         if self.mqtt_client and self.mqtt_client.is_connected:
-            doc.append(f"  {FG_BRIGHT_CYAN}● MQTT Client đang kết nối {self.mqtt_client.host}:{self.mqtt_client.port} (vào [4] → [2]){RESET}")
+            doc.append(f"  {FG_BRIGHT_CYAN}● {self._tr(f'MQTT Client connected to {self.mqtt_client.host}:{self.mqtt_client.port} ([4] → [2])', f'MQTT Client đang kết nối {self.mqtt_client.host}:{self.mqtt_client.port} (vào [4] → [2])')}{RESET}")
         if self.rest_server and self.rest_server.is_running:
-            doc.append(f"  {FG_BRIGHT_GREEN}● Mock REST Server đang chạy :{self.rest_server.bound_address[1]} (vào [5] → [2]){RESET}")
+            doc.append(f"  {FG_BRIGHT_GREEN}● {self._tr(f'Mock REST Server running on :{self.rest_server.bound_address[1]} ([5] → [2])', f'Mock REST Server đang chạy :{self.rest_server.bound_address[1]} (vào [5] → [2])')}{RESET}")
         if self.ws_server and self.ws_server.is_running:
-            doc.append(f"  {FG_BRIGHT_GREEN}● WebSocket Server Sim đang chạy :{self.ws_server.bound_address[1]} ({self.ws_server.client_count} clients, vào [6] → [1]){RESET}")
+            doc.append(f"  {FG_BRIGHT_GREEN}● {self._tr(f'WebSocket Server Sim running on :{self.ws_server.bound_address[1]} ({self.ws_server.client_count} clients, [6] → [1])', f'WebSocket Server Sim đang chạy :{self.ws_server.bound_address[1]} ({self.ws_server.client_count} clients, vào [6] → [1])')}{RESET}")
 
         view = [ansi_truncate(line, cols) for line in doc[:body_rows]]
         while len(view) < body_rows:
@@ -18574,7 +25926,7 @@ class ScannerTUI:
         msg_line = (
             f"{FG_BRIGHT_YELLOW}>> {self.status_message}{RESET}"
             if self.status_message and (time.monotonic() - self.status_ts) < 10.0
-            else f"{DIM}Nhấn phím số [1]..[3] để chọn công cụ Modbus (hoặc ↑/↓ + Enter)  |  [0] Quay lại{RESET}"
+            else f"{DIM}{self._tr('Press [1]..[3] to choose Modbus tool (or ↑/↓ + Enter)  |  [0] Back', 'Nhấn phím số [1]..[3] để chọn công cụ Modbus (hoặc ↑/↓ + Enter)  |  [0] Quay lại')}{RESET}"
         )
         keys = (
             f"{BOLD}[1]{RESET}Modbus Poller  {BOLD}[2]{RESET}Modbus Slave Scan  "
@@ -18585,7 +25937,7 @@ class ScannerTUI:
 
         doc: List[str] = [
             "",
-            f"  {BOLD}{FG_BRIGHT_CYAN}Modbus TCP & RTU (COM/Serial) — Chọn chế độ:{RESET}",
+            f"  {BOLD}{FG_BRIGHT_CYAN}{self._tr('Modbus TCP & RTU (COM/Serial) — Select Mode:', 'Modbus TCP & RTU (COM/Serial) — Chọn chế độ:')}{RESET}",
             "",
         ]
         for idx, (num, title, desc) in enumerate(items):
@@ -18617,7 +25969,7 @@ class ScannerTUI:
         msg_line = (
             f"{FG_BRIGHT_YELLOW}>> {self.status_message}{RESET}"
             if self.status_message and (time.monotonic() - self.status_ts) < 10.0
-            else f"{DIM}Gõ trực tiếp địa chỉ IP hoặc hostname  |  ↑/↓ Chọn mục  |  ←/→ Đổi preset  |  Enter Bắt đầu{RESET}"
+            else f"{DIM}{self._tr('Type target IP or hostname  |  ↑/↓ Select  |  ←/→ Presets  |  Enter Start', 'Gõ trực tiếp địa chỉ IP hoặc hostname  |  ↑/↓ Chọn mục  |  ←/→ Đổi preset  |  Enter Bắt đầu')}{RESET}"
         )
         keys = (
             f"{BOLD}[↑/↓]{RESET}Field  {BOLD}[←/→]{RESET}Preset  {BOLD}[Type]{RESET}Edit IP  "
@@ -18662,7 +26014,7 @@ class ScannerTUI:
         if self.interfaces:
             gws = [i.gateway for i in self.interfaces if i.gateway]
             if gws:
-                doc.extend(["", f"  {DIM}Local Gateway gợi ý: {', '.join(gws[:3])}{RESET}"])
+                doc.extend(["", f"  {DIM}{self._tr('Suggested Local Gateways', 'Local Gateway gợi ý')}: {', '.join(gws[:3])}{RESET}"])
 
         start_line = 0
         if len(doc) > body_rows and cursor_doc_line >= body_rows - 2:
@@ -18707,7 +26059,7 @@ class ScannerTUI:
         msg_line = (
             f"{FG_BRIGHT_YELLOW}>> {self.status_message}{RESET}"
             if self.status_message and (time.monotonic() - self.status_ts) < 10.0
-            else f"{DIM}↑/↓ Cuộn lịch sử Ping  |  [1] Đổi IP  |  [2] Chạy lại  |  [3] Dừng  |  [0] Main Menu{RESET}"
+            else f"{DIM}{self._tr('↑/↓ Scroll Ping History  |  [1] New IP  |  [2] Restart  |  [3] Stop  |  [5] Trend  |  [0] Main Menu', '↑/↓ Cuộn lịch sử Ping  |  [1] Đổi IP  |  [2] Chạy lại  |  [3] Dừng  |  [5] Trend  |  [0] Main Menu')}{RESET}"
         )
         keys = (
             f"{BOLD}[1]{RESET}New IP  {BOLD}[2]{RESET}Restart  {BOLD}[3]{RESET}Stop  "
@@ -18771,7 +26123,7 @@ class ScannerTUI:
         msg_line = (
             f"{FG_BRIGHT_YELLOW}>> {self.status_message}{RESET}"
             if self.status_message and (time.monotonic() - self.status_ts) < 10.0
-            else f"{DIM}Nhấn phím số [1]..[3] để chọn công cụ MQTT (hoặc ↑/↓ + Enter)  |  [0] Quay lại{RESET}"
+            else f"{DIM}{self._tr('Press [1]..[3] to choose MQTT tool (or ↑/↓ + Enter)  |  [0] Back', 'Nhấn phím số [1]..[3] để chọn công cụ MQTT (hoặc ↑/↓ + Enter)  |  [0] Quay lại')}{RESET}"
         )
         keys = (
             f"{BOLD}[1]{RESET}Broker Scan  {BOLD}[2]{RESET}Client Sub/Pub  "
@@ -18782,7 +26134,7 @@ class ScannerTUI:
 
         doc: List[str] = [
             "",
-            f"  {BOLD}{FG_BRIGHT_CYAN}MQTT 3.1.1 (TCP & TLS/SSL) — Chọn chế độ:{RESET}",
+            f"  {BOLD}{FG_BRIGHT_CYAN}{self._tr('MQTT 3.1.1 (TCP & TLS/SSL) — Select Mode:', 'MQTT 3.1.1 (TCP & TLS/SSL) — Chọn chế độ:')}{RESET}",
             "",
         ]
         for idx, (num, title, desc) in enumerate(items):
@@ -18802,6 +26154,8 @@ class ScannerTUI:
         return header + view + footer
 
     def _format_mqtt_scan_setup_value(self, key: str) -> str:
+        if key == "version":
+            return "AUTO (5.0 -> 3.1.1)" if self.mqtt_scan_version == "auto" else f"MQTT {self.mqtt_scan_version}"
         if key == "use_tls":
             return "YES (mqtts:// TLS)" if self.mqtt_scan_tls else "NO (mqtt:// TCP)"
         if key == "tls_verify":
@@ -18941,7 +26295,7 @@ class ScannerTUI:
             marker = ">" if is_sel else " "
             rtt = f"{b.rtt_ms:.1f}ms" if b.rtt_ms is not None else "-"
             info = b.sys_broker_version or b.note or "-"
-            row = f"{marker} {b.target[:26]:<26} {b.auth_status.upper():<14} {rtt:>7} {info}"
+            row = f"{marker} {b.target[:24]:<24} v{b.protocol_version:<5} {b.auth_status.upper():<13} {rtt:>7} {info}"
             if is_sel:
                 lines.append(f"{REVERSE}{BOLD}{ansi_pad(row, width)}{RESET}")
             elif b.auth_status in ("anonymous", "auth_ok"):
@@ -18969,8 +26323,11 @@ class ScannerTUI:
             f"{FG_CYAN}Auth Policy:{RESET} {auth_col}{b.auth_status.upper()}{RESET}   "
             f"{FG_CYAN}RTT:{RESET} {f'{b.rtt_ms:.2f} ms' if b.rtt_ms is not None else '-'}",
             f"{FG_CYAN}CONNACK:{RESET} {b.connack_code} — {b.connack_name or '-'}",
-            f"{FG_CYAN}TLS / SSL:{RESET} {'YES' if b.use_tls else 'NO'}",
+            f"{FG_CYAN}Protocol:{RESET} {FG_BRIGHT_GREEN}MQTT {b.protocol_version}{RESET}   {FG_CYAN}TLS / SSL:{RESET} {'YES' if b.use_tls else 'NO'}",
         ]
+        if b.capabilities:
+            caps = ", ".join(f"{k}={v}" for k, v in b.capabilities.items())
+            doc.append(f"{FG_CYAN}v5 Capabilities:{RESET} {caps}")
         if b.sys_broker_version:
             doc.append(f"{FG_BRIGHT_GREEN}$SYS Version:{RESET} {b.sys_broker_version}")
         if b.note:
@@ -18986,6 +26343,8 @@ class ScannerTUI:
         return view[:height]
 
     def _format_mqtt_client_setup_value(self, key: str) -> str:
+        if key == "version":
+            return "AUTO (5.0 -> 3.1.1)" if self.mqtt_cli_version == "auto" else f"MQTT {self.mqtt_cli_version}"
         if key == "use_tls":
             return "YES (mqtts:// TLS)" if self.mqtt_cli_tls else "NO (mqtt:// TCP)"
         if key == "tls_verify":
@@ -19068,11 +26427,12 @@ class ScannerTUI:
         scheme = "mqtts" if self.mqtt_cli_tls else "mqtt"
         target_lbl = f"{scheme}://{self.mqtt_cli_host}:{self.mqtt_cli_port}"
         st_lbl = f"{FG_BRIGHT_GREEN}CONNECTED{RESET}" if connected else f"{FG_RED}DISCONNECTED{RESET}"
+        ver_lbl = f" {FG_BRIGHT_CYAN}[v{cli.version_label}]{RESET}" if cli else ""
         auto_lbl = f"{FG_BRIGHT_GREEN}ON({self.mqtt_cli_pattern}){RESET}" if self.mqtt_autopub_on else f"{DIM}OFF{RESET}"
 
         header = [
             f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — MQTT Client {RESET}  "
-            f"{FG_CYAN}Broker:{RESET} {BOLD}{target_lbl}{RESET}  {st_lbl}",
+            f"{FG_CYAN}Broker:{RESET} {BOLD}{target_lbl}{RESET}{ver_lbl}  {st_lbl}",
             f"  {FG_CYAN}Subs:{RESET} {subs_txt}  {FG_BRIGHT_GREEN}RX:{RESET} {rx_cnt}  "
             f"{FG_BRIGHT_CYAN}TX:{RESET} {tx_cnt}  {FG_CYAN}AutoPub:{RESET} {auto_lbl}"
             + (f"  {FG_YELLOW}Filter:{self.mqtt_cli_filter}{RESET}" if self.mqtt_cli_filter else ""),
@@ -19166,12 +26526,24 @@ class ScannerTUI:
             return out[:height]
 
         doc: List[str] = [
-            f"{BOLD}{FG_BRIGHT_CYAN}MSG #{m.seq} ({m.direction}){RESET}  {DIM}{m.timestamp}{RESET}",
+            f"{BOLD}{FG_BRIGHT_CYAN}MSG #{m.seq} ({m.direction}){RESET}  {FG_CYAN}v{m.protocol_version}{RESET}  {DIM}{m.timestamp}{RESET}",
             f"{FG_CYAN}Topic:{RESET} {BOLD}{m.topic}{RESET}",
             f"{FG_CYAN}QoS:{RESET} {m.qos}   {FG_CYAN}Retain:{RESET} {'YES' if m.retain else 'NO'}   {FG_CYAN}Size:{RESET} {m.payload_len} B",
+        ]
+        if m.properties:
+            if m.properties.get("content_type"):
+                doc.append(f"{FG_CYAN}Content-Type:{RESET} {m.properties['content_type']}")
+            if m.properties.get("message_expiry") is not None:
+                doc.append(f"{FG_CYAN}Message Expiry:{RESET} {m.properties['message_expiry']}s")
+            if m.properties.get("topic_alias"):
+                doc.append(f"{FG_CYAN}Topic Alias:{RESET} {m.properties['topic_alias']}")
+            if m.properties.get("user_properties"):
+                up_str = ", ".join(f"{k}={v}" for k, v in m.properties["user_properties"])
+                doc.append(f"{FG_CYAN}User Props:{RESET} {up_str}")
+        doc.extend([
             "",
             f"{BOLD}{FG_BRIGHT_YELLOW}Payload:{RESET}",
-        ]
+        ])
         # Pretty-print JSON payloads when valid JSON
         pretty = m.payload_text
         if pretty.lstrip().startswith(("{", "[")):
@@ -19419,7 +26791,7 @@ class ScannerTUI:
         msg_line = (
             f"{FG_BRIGHT_YELLOW}>> {self.status_message}{RESET}"
             if self.status_message and (time.monotonic() - self.status_ts) < 10.0
-            else f"{DIM}Nhấn phím số [1]..[2] để chọn công cụ REST API (hoặc ↑/↓ + Enter)  |  [0] Quay lại{RESET}"
+            else f"{DIM}{self._tr('Press [1]..[2] to choose REST API tool (or ↑/↓ + Enter)  |  [0] Back', 'Nhấn phím số [1]..[2] để chọn công cụ REST API (hoặc ↑/↓ + Enter)  |  [0] Quay lại')}{RESET}"
         )
         keys = f"{BOLD}[1]{RESET}REST API Client  {BOLD}[2]{RESET}Mock REST Server  {BOLD}[0]{RESET}Back to Main Menu"
         footer = [f"{DIM}{'-' * cols}{RESET}", msg_line, f"{BG_DARK}{FG_BRIGHT_WHITE} {keys}{RESET}"]
@@ -19427,7 +26799,7 @@ class ScannerTUI:
 
         doc: List[str] = [
             "",
-            f"  {BOLD}{FG_BRIGHT_CYAN}HTTP / HTTPS REST API — Chọn chế độ:{RESET}",
+            f"  {BOLD}{FG_BRIGHT_CYAN}{self._tr('HTTP / HTTPS REST API — Select Mode:', 'HTTP / HTTPS REST API — Chọn chế độ:')}{RESET}",
             "",
         ]
         for idx, (num, title, desc) in enumerate(items):
@@ -19760,7 +27132,7 @@ class ScannerTUI:
         msg_line = (
             f"{FG_BRIGHT_YELLOW}>> {self.status_message}{RESET}"
             if self.status_message and (time.monotonic() - self.status_ts) < 10.0
-            else f"{DIM}Nhấn phím số [1]..[2] để chọn công cụ WebSocket (hoặc ↑/↓ + Enter)  |  [0] Quay lại{RESET}"
+            else f"{DIM}{self._tr('Press [1]..[2] to choose WebSocket tool (or ↑/↓ + Enter)  |  [0] Back', 'Nhấn phím số [1]..[2] để chọn công cụ WebSocket (hoặc ↑/↓ + Enter)  |  [0] Quay lại')}{RESET}"
         )
         keys = f"{BOLD}[1]{RESET}WebSocket Server Sim  {BOLD}[2]{RESET}WebSocket Client  {BOLD}[0]{RESET}Back to Main Menu"
         footer = [f"{DIM}{'-' * cols}{RESET}", msg_line, f"{BG_DARK}{FG_BRIGHT_WHITE} {keys}{RESET}"]
@@ -19768,7 +27140,7 @@ class ScannerTUI:
 
         doc: List[str] = [
             "",
-            f"  {BOLD}{FG_BRIGHT_CYAN}WebSocket RFC 6455 (ws:// & wss://) — Chọn chế độ:{RESET}",
+            f"  {BOLD}{FG_BRIGHT_CYAN}{self._tr('WebSocket RFC 6455 (ws:// & wss://) — Select Mode:', 'WebSocket RFC 6455 (ws:// & wss://) — Chọn chế độ:')}{RESET}",
             "",
         ]
         for idx, (num, title, desc) in enumerate(items):
@@ -20052,6 +27424,10 @@ class ScannerTUI:
 
         if self.trend_source == "modbus_sim":
             self._sample_modbus_sim_trend(force=False)
+        elif self.trend_source == "bacnet_sim":
+            self._sample_bacnet_sim_trend(force=False)
+        elif self.trend_source == "eip_sim":
+            self._sample_eip_sim_trend(force=False)
 
         channels = ts.get_channels()
         if channels:
@@ -20114,8 +27490,7 @@ class ScannerTUI:
             msg_line = f"{FG_BRIGHT_YELLOW}>> {self.status_message}{RESET}"
         elif ts.is_playback:
             msg_line = (
-                f"{DIM}←/→ hoặc PgUp/PgDn Cuộn thời gian  |  Home/End Đầu/Cuối  |  "
-                f"↑/↓ Chọn kênh + [Enter]/[7] Ẩn/Hiện  |  [4] Zoom  |  [5] Đổi Style{RESET}"
+                f"{DIM}{self._tr('←/→ or PgUp/PgDn Pan Time  |  Home/End Start/End  |  ↑/↓ Select Channel + [Enter]/[7] Toggle  |  [4] Zoom  |  [5] Style', '←/→ hoặc PgUp/PgDn Cuộn thời gian  |  Home/End Đầu/Cuối  |  ↑/↓ Chọn kênh + [Enter]/[7] Ẩn/Hiện  |  [4] Zoom  |  [5] Đổi Style')}{RESET}"
             )
         else:
             msg_line = (
@@ -20181,13 +27556,13 @@ class ScannerTUI:
     def _build_hw_menu(self, cols: int, rows: int) -> List[str]:
         items = self._hw_menu_items()
         header = [
-            f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — Hardware & Network Interfaces {RESET}",
-            f"  {DIM}Chọn chức năng bằng phím số [1]..[2] hoặc ↑/↓ + Enter · [0] Quay về Menu chính{RESET}",
+            f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — {self._tr('System & Tools', 'Hệ thống & Công cụ')} {RESET}",
+            f"  {DIM}{self._tr('Press [1]..[4] or ↑/↓ + Enter · ←/→ Toggle EN/VI · [0] Back to Main Menu', 'Chọn chức năng bằng phím số [1]..[4] hoặc ↑/↓ + Enter · ←/→ Đổi EN/VI · [0] Quay về Menu chính')}{RESET}",
             f"{DIM}{'-' * cols}{RESET}",
         ]
         body: List[str] = [
             "",
-            f"  {BOLD}{FG_BRIGHT_CYAN}HARDWARE & INTERFACE INSPECTOR{RESET}",
+            f"  {BOLD}{FG_BRIGHT_CYAN}{self._tr('SYSTEM, TREND ARCHIVE & HARDWARE TOOLS', 'HỆ THỐNG, TREND CSV & PHẦN CỨNG')}{RESET}",
             "",
         ]
         for idx, (num, title, desc) in enumerate(items):
@@ -20201,7 +27576,7 @@ class ScannerTUI:
                 body.append(f"  {FG_BRIGHT_CYAN}{BOLD}[{num}]{RESET}  {BOLD}{title:<24}{RESET}  {DIM}{desc}{RESET}")
         footer = [
             f"{DIM}{'-' * cols}{RESET}",
-            f"{BG_DARK}{FG_BRIGHT_WHITE} {BOLD}[1]{RESET}Network Cards  {BOLD}[2]{RESET}USB Ports  {BOLD}[0]{RESET}Back to Main Menu{RESET}",
+            f"{BG_DARK}{FG_BRIGHT_WHITE} {BOLD}[1]{RESET}Trend CSV  {BOLD}[2]{RESET}Network Cards  {BOLD}[3]{RESET}USB Ports  {BOLD}[4]{RESET}Help/Lang  {BOLD}[0]{RESET}Back{RESET}",
         ]
         avail = max(4, rows - len(header) - len(footer))
         while len(body) < avail:
@@ -20219,7 +27594,7 @@ class ScannerTUI:
             f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — Trend CSV Viewer {RESET}  "
             f"{FG_CYAN}Folder:{RESET} {BOLD}{os.path.abspath(self.trend_record_dir)}{RESET}",
             f"  {FG_CYAN}Recorded CSV Files:{RESET} {BOLD}{len(files)}{RESET}  "
-            f"{DIM}(Hỗ trợ đọc mọi file CSV có cột số — dùng ←/→ để cuộn thời gian, [4] Zoom, [5] Style){RESET}",
+            f"{DIM}{self._tr('(Reads any CSV with numeric columns — ←/→ Pan, [4] Zoom, [5] Style)', '(Hỗ trợ đọc mọi file CSV có cột số — dùng ←/→ để cuộn thời gian, [4] Zoom, [5] Style)')}{RESET}",
             f"{DIM}{'-' * cols}{RESET}",
         ]
 
@@ -20232,8 +27607,7 @@ class ScannerTUI:
             msg_line = f"{FG_BRIGHT_YELLOW}>> {self.status_message}{RESET}"
         else:
             msg_line = (
-                f"{DIM}↑/↓ Chọn file trong {self.trend_record_dir}/  |  [Enter]/[1] Mở đồ thị Trend  |  "
-                f"[2] Nhập đường dẫn file CSV bất kỳ  |  [3] Làm mới{RESET}"
+                f"{DIM}{self._tr(f'↑/↓ Select file in {self.trend_record_dir}/  |  [Enter]/[1] Open Trend  |  [2] Custom CSV Path  |  [3] Refresh', f'↑/↓ Chọn file trong {self.trend_record_dir}/  |  [Enter]/[1] Mở đồ thị Trend  |  [2] Nhập đường dẫn file CSV bất kỳ  |  [3] Làm mới')}{RESET}"
             )
 
         keys = (
@@ -20249,8 +27623,8 @@ class ScannerTUI:
         list_h = max(1, body_rows - 1)
         if not files:
             lines.append("")
-            lines.append(f"  {DIM}Chưa có file CSV nào trong thư mục '{self.trend_record_dir}/'.{RESET}")
-            lines.append(f"  {DIM}Hãy mở Live Trend ở bất kỳ giao thức nào và bấm [2] Start REC để ghi, hoặc bấm [2] để nhập đường dẫn file CSV có sẵn.{RESET}")
+            lines.append(f"  {DIM}{self._tr(f'No CSV files found in {self.trend_record_dir}/.', f'Chưa có file CSV nào trong thư mục {self.trend_record_dir}/.')}{RESET}")
+            lines.append(f"  {DIM}{self._tr('Open Live Trend in any protocol and press [2] Start REC to save CSV, or press [2] here to enter any CSV path.', 'Hãy mở Live Trend ở bất kỳ giao thức nào và bấm [2] Start REC để ghi, hoặc bấm [2] để nhập đường dẫn file CSV có sẵn.')}{RESET}")
         else:
             if self.trend_csv_idx < self.trend_csv_scroll:
                 self.trend_csv_scroll = self.trend_csv_idx
@@ -20272,6 +27646,1429 @@ class ScannerTUI:
             lines.append("")
         return header + lines[:body_rows] + footer
 
+
+    # =========================================================================
+    # Generic Form Helpers (used by BACnet/IP & EtherNet/IP setup views)
+    # =========================================================================
+
+    def _build_generic_setup(
+        self,
+        title: str,
+        fields: List[dict],
+        cursor: int,
+        val_fn: Callable[[str], str],
+        cols: int,
+        rows: int,
+    ) -> List[str]:
+        cur_idx = max(0, min(cursor, len(fields) - 1))
+        header = [
+            f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — {title} {RESET}",
+            f"{DIM}{'-' * cols}{RESET}",
+        ]
+        msg_line = (
+            f"{FG_BRIGHT_YELLOW}>> {self.status_message}{RESET}"
+            if self.status_message and (time.monotonic() - self.status_ts) < 10.0
+            else f"{DIM}↑/↓/Tab: Select  |  ←/→: Toggle  |  Type: Edit  |  Enter: Next / Start  |  Esc: Back{RESET}"
+        )
+        keys = f"{BOLD}[↑/↓]{RESET}Field  {BOLD}[←/→]{RESET}Option  {BOLD}[Type]{RESET}Edit  {BOLD}[Enter]{RESET}Next/Start  {BOLD}[Esc]{RESET}Back"
+        footer = [f"{DIM}{'-' * cols}{RESET}", msg_line, f"{BG_DARK}{FG_BRIGHT_WHITE} {keys}{RESET}"]
+        body_rows = max(8, rows - len(header) - len(footer))
+
+        doc: List[str] = []
+        last_sec = ""
+        cursor_doc_line = 0
+        for idx, f in enumerate(fields):
+            sec = f["section"]
+            if sec != last_sec:
+                if doc:
+                    doc.append("")
+                doc.append(f"  {BOLD}{FG_BRIGHT_CYAN}{sec}{RESET}")
+                last_sec = sec
+            is_sel = idx == cur_idx
+            if is_sel:
+                cursor_doc_line = len(doc)
+            val_str = val_fn(f["key"])
+            if f["kind"] == "action":
+                if is_sel:
+                    doc.append(f"    {REVERSE}{BOLD}  {val_str}  {RESET}   {DIM}{f['hint']}{RESET}")
+                else:
+                    doc.append(f"    {FG_BRIGHT_GREEN}{BOLD}[ {val_str} ]{RESET}   {DIM}{f['hint']}{RESET}")
+            else:
+                cch = "_" if (is_sel and f["kind"] in ("text", "int", "float")) else ""
+                lbl = f"{f['label']:<20}"
+                vbox = f" {val_str}{cch} "
+                if is_sel:
+                    doc.append(f"  {FG_BRIGHT_YELLOW}>{RESET} {BOLD}{lbl}{RESET} {REVERSE}{BOLD}{vbox:<31}{RESET}  {DIM}{f['hint']}{RESET}")
+                else:
+                    doc.append(f"    {FG_CYAN}{lbl}{RESET} {BG_DARK}{FG_BRIGHT_WHITE}{vbox:<31}{RESET}  {DIM}{f['hint']}{RESET}")
+
+        start_line = 0
+        if len(doc) > body_rows and cursor_doc_line >= body_rows - 2:
+            start_line = min(len(doc) - body_rows, max(0, cursor_doc_line - body_rows + 3))
+        view = [ansi_truncate(line, cols) for line in doc[start_line : start_line + body_rows]]
+        while len(view) < body_rows:
+            view.append("")
+        return header + view + footer
+
+    def _handle_generic_setup_key(
+        self,
+        key: str,
+        fields: List[dict],
+        cursor_attr: str,
+        form: dict,
+        back_mode: str,
+        cycle_fn: Callable[[str, int], None],
+        commit_fn: Callable[[], bool],
+    ) -> bool:
+        cur_idx = max(0, min(getattr(self, cursor_attr), len(fields) - 1))
+        setattr(self, cursor_attr, cur_idx)
+        cur = fields[cur_idx]
+        fkey = cur["key"]
+        fkind = cur["kind"]
+
+        if key == "ESC":
+            self.mode = back_mode
+            return False
+        if key == "UP":
+            setattr(self, cursor_attr, (cur_idx - 1) % len(fields))
+            return False
+        if key in ("DOWN", "TAB"):
+            setattr(self, cursor_attr, (cur_idx + 1) % len(fields))
+            return False
+        if key == "LEFT":
+            cycle_fn(fkey, -1)
+            return False
+        if key == "RIGHT":
+            cycle_fn(fkey, +1)
+            return False
+        if key == " ":
+            if fkind == "action":
+                commit_fn()
+            elif fkind == "choice":
+                cycle_fn(fkey, +1)
+            elif fkind == "text":
+                form[fkey] = form.get(fkey, "") + " "
+            return False
+        if key == "ENTER":
+            if fkind == "action":
+                commit_fn()
+            elif fkind == "choice":
+                cycle_fn(fkey, +1)
+            else:
+                setattr(self, cursor_attr, min(len(fields) - 1, cur_idx + 1))
+            return False
+        if key == "BACKSPACE":
+            if fkind in ("text", "int", "float"):
+                form[fkey] = form.get(fkey, "")[:-1]
+            return False
+        if len(key) == 1 and key.isprintable():
+            if fkind == "int":
+                if key.isdigit():
+                    cv = form.get(fkey, "")
+                    form[fkey] = key if cv == "0" else cv + key
+            elif fkind == "float":
+                cv = form.get(fkey, "")
+                if key.isdigit() or (key == "." and "." not in cv):
+                    form[fkey] = cv + key
+            elif fkind == "text":
+                form[fkey] = form.get(fkey, "") + key
+        return False
+
+    # =========================================================================
+    # BACnet/IP Suite (Menu, Discovery, Poller/Writer, Device Simulator)
+    # =========================================================================
+
+    def _sync_bac_scan_form(self) -> None:
+        self.bac_scan_form = {
+            "target": self.bac_scan_target,
+            "port": str(self.bac_scan_port),
+            "timeout": str(self.bac_scan_timeout),
+            "low": self.bac_scan_low,
+            "high": self.bac_scan_high,
+        }
+
+    def _sync_bac_poll_form(self) -> None:
+        self.bac_poll_form = {
+            "ip": self.bac_poll_ip,
+            "port": str(self.bac_poll_port),
+            "points": self.bac_poll_points,
+            "interval": str(self.bac_poll_interval),
+            "count": str(self.bac_poll_count),
+            "timeout": str(self.bac_poll_timeout),
+        }
+
+    def _sync_bac_sim_form(self) -> None:
+        self.bac_sim_form = {
+            "bind": self.bac_sim_bind,
+            "port": str(self.bac_sim_port),
+            "device_id": str(self.bac_sim_dev_id),
+            "name": self.bac_sim_name,
+            "interval": str(self.bac_sim_interval),
+        }
+
+    def _stop_bac_scan(self) -> None:
+        if self.bac_scan_cancel:
+            self.bac_scan_cancel.set()
+        if self.bac_scan_thread and self.bac_scan_thread.is_alive():
+            self.bac_scan_thread.join(timeout=1.0)
+        with self._lock:
+            self.bac_scanning = False
+
+    def _stop_bac_poll(self) -> None:
+        if self.bac_poll_cancel:
+            self.bac_poll_cancel.set()
+        if self.bac_poll_thread and self.bac_poll_thread.is_alive():
+            self.bac_poll_thread.join(timeout=1.0)
+        with self._lock:
+            self.bac_polling = False
+
+    def _stop_bac_sim(self) -> None:
+        if self.bac_sim_device:
+            try:
+                self.bac_sim_device.stop()
+            except Exception:
+                pass
+            self.bac_sim_device = None
+
+    def _bacnet_menu_items(self) -> List[Tuple[str, str, str]]:
+        sim_tag = " [RUNNING]" if (self.bac_sim_device and self.bac_sim_device.is_running) else ""
+        return [
+            ("1", "Device Discovery (Who-Is)", self._tr("Broadcast or Unicast Who-Is -> I-Am + Read Object-List", "Quét Broadcast/Unicast Who-Is -> I-Am + Đọc Object-List")),
+            ("2", "Read / Poll / Write Points", self._tr("Poll AI/AO/AV/BI/BO/BV present-value, WriteProperty + Priority & Trend", "Đọc liên tục AI/AO/AV/BI/BO/BV, Ghi Property + Priority & Trend")),
+            ("3", f"BACnet Device Simulator{sim_tag}", self._tr("Virtual HVAC/BMS controller on UDP/47808 (Who-Is, Read/Write, Priority)", "Giả lập bộ điều khiển HVAC/BMS UDP/47808 (Who-Is, Đọc/Ghi, Priority)")),
+            ("0", "Back to Main Menu", self._tr("Return to Main Menu", "Quay về Menu chính")),
+        ]
+
+    def _handle_bacnet_menu_key(self, key: str) -> bool:
+        items = self._bacnet_menu_items()
+        if key in ("0", "ESC"):
+            self.mode = "home_menu"
+            return False
+        if key == "1":
+            self._sync_bac_scan_form()
+            self.bac_scan_setup_cursor = 0
+            self.bac_scan_origin = "bacnet_menu"
+            self.mode = "bacnet_scan_setup"
+            return False
+        if key == "2":
+            self._sync_bac_poll_form()
+            self.bac_poll_setup_cursor = 0
+            self.bac_poll_origin = "bacnet_menu"
+            self.mode = "bacnet_poll_setup"
+            return False
+        if key == "3":
+            if self.bac_sim_device and self.bac_sim_device.is_running:
+                self.mode = "bacnet_sim"
+            else:
+                self._sync_bac_sim_form()
+                self.bac_sim_setup_cursor = 0
+                self.bac_sim_origin = "bacnet_menu"
+                self.mode = "bacnet_sim_setup"
+            return False
+        if key == "UP":
+            self.bac_menu_cursor = (self.bac_menu_cursor - 1) % len(items)
+        elif key in ("DOWN", "TAB"):
+            self.bac_menu_cursor = (self.bac_menu_cursor + 1) % len(items)
+        elif key in ("ENTER", " "):
+            return self._handle_bacnet_menu_key(items[self.bac_menu_cursor][0])
+        return False
+
+    def _build_bacnet_menu(self, cols: int, rows: int) -> List[str]:
+        items = self._bacnet_menu_items()
+        header = [
+            f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — BACnet/IP Suite (ASHRAE 135 Annex J) {RESET}",
+            f"  {DIM}{self._tr('Press [1]..[3] or ↑/↓ + Enter · [0] Back to Main Menu', 'Chọn chức năng [1]..[3] hoặc ↑/↓ + Enter · [0] Quay về Menu chính')}{RESET}",
+            f"{DIM}{'-' * cols}{RESET}",
+        ]
+        body: List[str] = ["", f"  {BOLD}{FG_BRIGHT_CYAN}BACnet/IP (UDP/47808) DIAGNOSTICS & SIMULATOR{RESET}", ""]
+        for idx, (num, title, desc) in enumerate(items):
+            if num == "0":
+                body.append("")
+            row = f"  [{num}]  {title:<32}  {desc}"
+            if idx == self.bac_menu_cursor:
+                body.append(f"{REVERSE}{BOLD}{ansi_pad(row, cols)}{RESET}")
+            else:
+                body.append(f"  {FG_BRIGHT_GREEN if num != '0' else FG_YELLOW}{BOLD}[{num}]{RESET}  {BOLD}{title:<32}{RESET}  {DIM}{desc}{RESET}")
+        footer = [
+            f"{DIM}{'-' * cols}{RESET}",
+            f"{BG_DARK}{FG_BRIGHT_WHITE} {BOLD}[1]{RESET}Who-Is Scan  {BOLD}[2]{RESET}Poll/Write  {BOLD}[3]{RESET}Simulator  {BOLD}[0]{RESET}Main Menu{RESET}",
+        ]
+        avail = max(4, rows - len(header) - len(footer))
+        while len(body) < avail:
+            body.append("")
+        return header + body[:avail] + footer
+
+    def _bacnet_scan_fields(self) -> List[dict]:
+        return [
+            {"key": "target", "section": "1. Who-Is Target", "label": "Broadcast / IP", "kind": "text", "hint": "255.255.255.255, subnet .255, or single IP (127.0.0.1)"},
+            {"key": "port", "section": "1. Who-Is Target", "label": "UDP Port", "kind": "int", "hint": "Default 47808 (0xBAC0)"},
+            {"key": "timeout", "section": "1. Who-Is Target", "label": "Listen Timeout (s)", "kind": "float", "hint": "Seconds to wait for I-Am replies (e.g. 2.0)"},
+            {"key": "low", "section": "2. Device ID Range (Optional)", "label": "Low Instance", "kind": "int", "hint": "Leave empty for all devices"},
+            {"key": "high", "section": "2. Device ID Range (Optional)", "label": "High Instance", "kind": "int", "hint": "Leave empty for all devices"},
+            {"key": "enrich", "section": "2. Device ID Range (Optional)", "label": "Read Device Info", "kind": "choice", "hint": "←/→ YES = query object-name/model/vendor/firmware"},
+            {"key": "start", "section": "3. Action", "label": "Start Who-Is Discovery", "kind": "action", "hint": "Press [Enter] or [Space] to scan BACnet/IP devices"},
+        ]
+
+    def _cycle_bac_scan_field(self, key: str, step: int) -> None:
+        if key == "enrich":
+            self.bac_scan_enrich = not self.bac_scan_enrich
+
+    def _start_bac_scan(self) -> None:
+        self._stop_bac_scan()
+        cancel_ev = threading.Event()
+        self.bac_scan_cancel = cancel_ev
+        low = int(self.bac_scan_low) if self.bac_scan_low.isdigit() else None
+        high = int(self.bac_scan_high) if self.bac_scan_high.isdigit() else None
+        with self._lock:
+            self.bac_scan_result = BacnetScanResult(target=self.bac_scan_target, port=self.bac_scan_port)
+            self.bac_scan_objects = {}
+            self.bac_scan_idx = 0
+            self.bac_scanning = True
+
+        def _worker() -> None:
+            try:
+                res = discover_bacnet_devices(
+                    target=self.bac_scan_target,
+                    port=self.bac_scan_port,
+                    timeout_sec=self.bac_scan_timeout,
+                    low_limit=low,
+                    high_limit=high,
+                    enrich=self.bac_scan_enrich,
+                    stop_event=cancel_ev,
+                )
+                with self._lock:
+                    self.bac_scan_result = res
+                self._set_status(f"BACnet Who-Is done: {res.online_count} device(s) found in {res.elapsed_sec:.2f}s.")
+            except Exception as exc:
+                self._set_status(f"BACnet scan error: {exc}")
+            finally:
+                with self._lock:
+                    self.bac_scanning = False
+
+        self.bac_scan_thread = threading.Thread(target=_worker, daemon=True)
+        self.bac_scan_thread.start()
+        self._set_status(f"Sending BACnet Who-Is to {self.bac_scan_target}:{self.bac_scan_port}...")
+
+    def _commit_bac_scan_setup(self) -> bool:
+        try:
+            self.bac_scan_target = (self.bac_scan_form.get("target") or "255.255.255.255").strip() or "255.255.255.255"
+            self.bac_scan_port = max(1, min(65535, int((self.bac_scan_form.get("port") or "47808").strip())))
+            self.bac_scan_timeout = max(0.3, float((self.bac_scan_form.get("timeout") or "2.0").strip()))
+            self.bac_scan_low = (self.bac_scan_form.get("low") or "").strip()
+            self.bac_scan_high = (self.bac_scan_form.get("high") or "").strip()
+            self._sync_bac_scan_form()
+        except ValueError as exc:
+            self._set_status(f"BACnet setup error: {exc}")
+            return False
+        self.mode = "bacnet_scan"
+        self._start_bac_scan()
+        return True
+
+    def _handle_bacnet_scan_setup_key(self, key: str) -> bool:
+        return self._handle_generic_setup_key(
+            key, self._bacnet_scan_fields(), "bac_scan_setup_cursor", self.bac_scan_form,
+            self.bac_scan_origin, self._cycle_bac_scan_field, self._commit_bac_scan_setup,
+        )
+
+    def _build_bacnet_scan_setup(self, cols: int, rows: int) -> List[str]:
+        def _val(k: str) -> str:
+            if k == "enrich":
+                return "YES (Read Name/Model)" if self.bac_scan_enrich else "NO (I-Am only)"
+            if k == "start":
+                return ">>> START BACnet WHO-IS SCAN <<<"
+            return self.bac_scan_form.get(k, "")
+        return self._build_generic_setup("BACnet/IP Discovery Setup", self._bacnet_scan_fields(), self.bac_scan_setup_cursor, _val, cols, rows)
+
+    def _handle_bacnet_scan_key(self, key: str) -> bool:
+        if key in ("0", "ESC"):
+            self._stop_bac_scan()
+            self.mode = "bacnet_menu"
+            return False
+        if key == "1":
+            self._stop_bac_scan()
+            self.bac_scan_origin = "bacnet_scan"
+            self._sync_bac_scan_form()
+            self.mode = "bacnet_scan_setup"
+            return False
+        if key == "2":
+            self._start_bac_scan()
+            return False
+        if key == "3":
+            self._stop_bac_scan()
+            self._set_status("Stopped BACnet discovery.")
+            return False
+        with self._lock:
+            devs = list(self.bac_scan_result.devices) if self.bac_scan_result else []
+        if key == "4" and devs and 0 <= self.bac_scan_idx < len(devs):
+            dev = devs[self.bac_scan_idx]
+            self._set_status(f"Reading object-list from Device {dev.device_id} ({dev.target})...")
+            pts, err = bacnet_read_object_list(dev.ip, dev.device_id, port=dev.port, timeout_sec=1.5)
+            if err:
+                self._set_status(f"Object-list error: {err}")
+            else:
+                with self._lock:
+                    self.bac_scan_objects[dev.device_id] = pts
+                self._set_status(f"Loaded {len(pts)} object(s) from Device {dev.device_id}.")
+            return False
+        if key in ("5", "ENTER") and devs and 0 <= self.bac_scan_idx < len(devs):
+            dev = devs[self.bac_scan_idx]
+            self.bac_poll_ip = dev.ip
+            self.bac_poll_port = dev.port
+            pts = self.bac_scan_objects.get(dev.device_id) or []
+            non_dev = [p.key for p in pts if p.object_type != 8][:6]
+            if non_dev:
+                self.bac_poll_points = ", ".join(non_dev)
+            self._sync_bac_poll_form()
+            self.bac_poll_origin = "bacnet_scan"
+            self.mode = "bacnet_poll_setup"
+            return False
+        if key == "9" and self.bac_scan_result:
+            self.export_source = "bacnet_scan"
+            self.mode = "export"
+            return False
+        if key == "UP" and self.bac_scan_idx > 0:
+            self.bac_scan_idx -= 1
+            self.bac_scan_detail_scroll = 0
+        elif key == "DOWN" and devs and self.bac_scan_idx < len(devs) - 1:
+            self.bac_scan_idx += 1
+            self.bac_scan_detail_scroll = 0
+        elif key == "PGDN":
+            self.bac_scan_detail_scroll += 4
+        elif key == "PGUP":
+            self.bac_scan_detail_scroll = max(0, self.bac_scan_detail_scroll - 4)
+        return False
+
+    def _build_bacnet_scan_view(self, cols: int, rows: int) -> List[str]:
+        with self._lock:
+            res = self.bac_scan_result
+            devs = list(res.devices) if res else []
+            scanning = self.bac_scanning
+            objs_map = dict(self.bac_scan_objects)
+        st = f"{FG_YELLOW}SCANNING...{RESET}" if scanning else f"{FG_GREEN}DONE ({len(devs)} found){RESET}"
+        header = [
+            f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — BACnet/IP Discovered Devices {RESET}  "
+            f"{FG_CYAN}Target:{RESET} {self.bac_scan_target}:{self.bac_scan_port}  {st}",
+            f"{DIM}{'-' * cols}{RESET}",
+        ]
+        msg_line = (
+            f"{FG_BRIGHT_YELLOW}>> {self.status_message}{RESET}"
+            if self.status_message and (time.monotonic() - self.status_ts) < 10.0
+            else f"{DIM}↑/↓ Select  |  [4] Read Object-List  |  [5]/[Enter] Open Point Poller  |  [9] Export{RESET}"
+        )
+        keys = f"{BOLD}[1]{RESET}Setup  {BOLD}[2]{RESET}Rescan  {BOLD}[3]{RESET}Stop  {BOLD}[4]{RESET}Objects  {BOLD}[5]{RESET}Poll  {BOLD}[9]{RESET}Export  {BOLD}[0]{RESET}Menu"
+        footer = [f"{DIM}{'-' * cols}{RESET}", msg_line, f"{BG_DARK}{FG_BRIGHT_WHITE} {keys}{RESET}"]
+        body_rows = max(6, rows - len(header) - len(footer))
+
+        if devs:
+            self.bac_scan_idx = max(0, min(self.bac_scan_idx, len(devs) - 1))
+        sel = devs[self.bac_scan_idx] if devs else None
+
+        left_w = max(48, int(cols * 0.55)) if cols >= 100 else cols
+        left = [f"{BOLD}{FG_CYAN}  {'DEV ID':<8} {'IP:PORT':<22} {'NAME':<18} {'VENDOR'}{RESET}"]
+        if not devs:
+            left.append(f"  {DIM}{'Waiting for BACnet I-Am replies...' if scanning else 'No BACnet/IP devices found. Press [2] Rescan or start [3] Simulator.'}{RESET}")
+        else:
+            for idx, d in enumerate(devs[: max(1, body_rows - 1)]):
+                mk = ">" if idx == self.bac_scan_idx else " "
+                row = f"{mk} {d.device_id:<8} {d.target:<22} {(d.object_name or '-')[:18]:<18} {d.vendor_name}"
+                left.append(f"{REVERSE}{BOLD}{ansi_pad(row, left_w)}{RESET}" if idx == self.bac_scan_idx else f"{FG_BRIGHT_GREEN}{row}{RESET}")
+        while len(left) < body_rows:
+            left.append("")
+
+        if cols >= 100:
+            right_w = cols - left_w - 3
+            doc: List[str] = []
+            if not sel:
+                doc = [f"{BOLD}{FG_CYAN}BACnet Device Inspector{RESET}", f"{DIM}Select a device and press [4] to browse its Object-List.{RESET}"]
+            else:
+                doc = [
+                    f"{BOLD}{FG_BRIGHT_CYAN}DEVICE {sel.device_id} ({sel.target}){RESET}",
+                    f"{FG_CYAN}Name:{RESET} {sel.object_name or '-'}   {FG_CYAN}Model:{RESET} {sel.model_name or '-'}",
+                    f"{FG_CYAN}Vendor:{RESET} {sel.vendor_name} ({sel.vendor_id})   {FG_CYAN}FW:{RESET} {sel.firmware or '-'}",
+                    f"{FG_CYAN}Max APDU:{RESET} {sel.max_apdu}   {FG_CYAN}RTT:{RESET} {sel.rtt_ms or '-'} ms",
+                    "",
+                ]
+                pts = objs_map.get(sel.device_id)
+                if pts is None:
+                    doc.append(f"{DIM}Press [4] to read Device Object-List & Present-Values.{RESET}")
+                else:
+                    doc.append(f"{BOLD}{FG_BRIGHT_YELLOW}Objects ({len(pts)}):{RESET}")
+                    for p in pts:
+                        doc.append(f"  {FG_CYAN}{p.key:<8}{RESET} {p.object_name:<20} {FG_BRIGHT_GREEN}{p.present_value}{RESET} {DIM}{p.units}{RESET}")
+            view_r = doc[self.bac_scan_detail_scroll : self.bac_scan_detail_scroll + body_rows]
+            while len(view_r) < body_rows:
+                view_r.append("")
+            body = [f"{ansi_pad(left[i], left_w)} {DIM}|{RESET} {ansi_pad(view_r[i], right_w)}" for i in range(body_rows)]
+        else:
+            body = [ansi_truncate(ln, cols) for ln in left[:body_rows]]
+        return header + body + footer
+
+    def _bacnet_poll_fields(self) -> List[dict]:
+        return [
+            {"key": "ip", "section": "1. Target Device", "label": "Device IP", "kind": "text", "hint": "BACnet/IP controller IP (e.g. 127.0.0.1)"},
+            {"key": "port", "section": "1. Target Device", "label": "UDP Port", "kind": "int", "hint": "Default 47808"},
+            {"key": "points", "section": "2. Points (Object:Inst)", "label": "Points List", "kind": "text", "hint": "Comma-separated: AI:0, AI:1, AV:0, BI:0"},
+            {"key": "interval", "section": "3. Polling", "label": "Interval (s)", "kind": "float", "hint": "Seconds between polls (e.g. 1.0)"},
+            {"key": "count", "section": "3. Polling", "label": "Cycles (0=Cont)", "kind": "int", "hint": "0 = continuous polling"},
+            {"key": "timeout", "section": "3. Polling", "label": "Timeout (s)", "kind": "float", "hint": "Per-read UDP timeout"},
+            {"key": "start", "section": "4. Action", "label": "Start BACnet Polling", "kind": "action", "hint": "Press [Enter] or [Space] to poll"},
+        ]
+
+    def _start_bac_poll(self) -> None:
+        self._stop_bac_poll()
+        cancel_ev = threading.Event()
+        self.bac_poll_cancel = cancel_ev
+        with self._lock:
+            self.bac_poll_result = BacnetPollResult(ip=self.bac_poll_ip, port=self.bac_poll_port, points_spec=self.bac_poll_points, count=self.bac_poll_count, interval_sec=self.bac_poll_interval)
+            self.bac_poll_idx = 0
+            self.bac_polling = True
+
+        def _on_sample(s: BacnetPollSample) -> None:
+            with self._lock:
+                if self.bac_poll_result:
+                    self.bac_poll_result.samples.append(s)
+                    self.bac_poll_idx = len(self.bac_poll_result.samples) - 1
+            self._feed_trend_bacnet_sample(s)
+
+        def _worker() -> None:
+            try:
+                poll_bacnet_points(
+                    ip=self.bac_poll_ip,
+                    points_spec=self.bac_poll_points,
+                    port=self.bac_poll_port,
+                    interval_sec=self.bac_poll_interval,
+                    count=self.bac_poll_count,
+                    timeout_sec=self.bac_poll_timeout,
+                    stop_event=cancel_ev,
+                    on_sample=_on_sample,
+                )
+            except Exception as exc:
+                self._set_status(f"BACnet poll error: {exc}")
+            finally:
+                with self._lock:
+                    self.bac_polling = False
+
+        self.bac_poll_thread = threading.Thread(target=_worker, daemon=True)
+        self.bac_poll_thread.start()
+        self._set_status(f"Polling BACnet {self.bac_poll_ip}:{self.bac_poll_port} [{self.bac_poll_points}]...")
+
+    def _commit_bac_poll_setup(self) -> bool:
+        try:
+            self.bac_poll_ip = (self.bac_poll_form.get("ip") or "127.0.0.1").strip()
+            self.bac_poll_port = max(1, min(65535, int((self.bac_poll_form.get("port") or "47808").strip())))
+            self.bac_poll_points = (self.bac_poll_form.get("points") or "AI:0, AV:0").strip()
+            self.bac_poll_interval = max(0.1, float((self.bac_poll_form.get("interval") or "1.0").strip()))
+            self.bac_poll_count = max(0, int((self.bac_poll_form.get("count") or "0").strip()))
+            self.bac_poll_timeout = max(0.2, float((self.bac_poll_form.get("timeout") or "1.5").strip()))
+            self._sync_bac_poll_form()
+        except ValueError as exc:
+            self._set_status(f"BACnet poll setup error: {exc}")
+            return False
+        self.mode = "bacnet_poll"
+        self._start_bac_poll()
+        return True
+
+    def _handle_bacnet_poll_setup_key(self, key: str) -> bool:
+        return self._handle_generic_setup_key(
+            key, self._bacnet_poll_fields(), "bac_poll_setup_cursor", self.bac_poll_form,
+            self.bac_poll_origin, lambda _k, _s: None, self._commit_bac_poll_setup,
+        )
+
+    def _build_bacnet_poll_setup(self, cols: int, rows: int) -> List[str]:
+        return self._build_generic_setup(
+            "BACnet/IP Poller Setup", self._bacnet_poll_fields(), self.bac_poll_setup_cursor,
+            lambda k: ">>> START BACnet POLLER <<<" if k == "start" else self.bac_poll_form.get(k, ""), cols, rows,
+        )
+
+    def _handle_bacnet_poll_key(self, key: str) -> bool:
+        if self.bac_poll_prompt:
+            if key == "ESC":
+                self.bac_poll_prompt = False
+                self.bac_poll_prompt_buf = ""
+                return False
+            if key == "ENTER":
+                raw = self.bac_poll_prompt_buf.strip()
+                self.bac_poll_prompt = False
+                self.bac_poll_prompt_buf = ""
+                if raw and "=" in raw:
+                    try:
+                        left, right = raw.split("=", 1)
+                        prio: Optional[int] = None
+                        if "@" in right:
+                            val_s, p_s = right.split("@", 1)
+                            prio = int(p_s.strip())
+                        else:
+                            val_s = right
+                        ot, inst = bacnet_parse_object_ref(left.strip())
+                        ok, err, rtt = bacnet_write_property(self.bac_poll_ip, ot, inst, val_s.strip(), priority=prio, port=self.bac_poll_port)
+                        self._set_status(f"WriteProperty {left.strip()}={val_s.strip()} -> {'OK' if ok else err} ({rtt:.1f}ms)")
+                    except Exception as exc:
+                        self._set_status(f"WriteProperty error: {exc}")
+                return False
+            if key == "BACKSPACE":
+                self.bac_poll_prompt_buf = self.bac_poll_prompt_buf[:-1]
+            elif len(key) == 1 and key.isprintable():
+                self.bac_poll_prompt_buf += key
+            return False
+
+        if key in ("0", "ESC"):
+            self._stop_bac_poll()
+            self.mode = "bacnet_menu"
+            return False
+        if key == "1":
+            self._stop_bac_poll()
+            self.bac_poll_origin = "bacnet_poll"
+            self._sync_bac_poll_form()
+            self.mode = "bacnet_poll_setup"
+            return False
+        if key == "2":
+            self._start_bac_poll()
+            return False
+        if key == "3":
+            self._stop_bac_poll()
+            self._set_status("Stopped BACnet polling.")
+            return False
+        if key == "4":
+            self.bac_poll_prompt = True
+            self.bac_poll_prompt_buf = "AV:0=25.0@8"
+            return False
+        if key == "7":
+            self._open_trend_view("bacnet")
+            return False
+        if key == "9" and self.bac_poll_result:
+            self.export_source = "bacnet_poll"
+            self.mode = "export"
+            return False
+        with self._lock:
+            n = len(self.bac_poll_result.samples) if self.bac_poll_result else 0
+        if key == "UP" and self.bac_poll_idx > 0:
+            self.bac_poll_idx -= 1
+        elif key == "DOWN" and n and self.bac_poll_idx < n - 1:
+            self.bac_poll_idx += 1
+        return False
+
+    def _build_bacnet_poll_view(self, cols: int, rows: int) -> List[str]:
+        with self._lock:
+            res = self.bac_poll_result
+            samples = list(res.samples) if res else []
+            polling = self.bac_polling
+        st = f"{FG_YELLOW}POLLING{RESET}" if polling else f"{FG_GREEN}IDLE{RESET}"
+        header = [
+            f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — BACnet/IP Poller & Writer {RESET}  "
+            f"{FG_CYAN}{self.bac_poll_ip}:{self.bac_poll_port}{RESET}  {st}",
+            f"  {FG_CYAN}Points:{RESET} {self.bac_poll_points}   {FG_BRIGHT_GREEN}Samples:{RESET} {len(samples)}",
+            f"{DIM}{'-' * cols}{RESET}",
+        ]
+        if self.bac_poll_prompt:
+            msg_line = f"{BG_DARK}{FG_BRIGHT_YELLOW} WriteProperty (OBJ:INST=VAL[@PRIO], use 'null' to relinquish): {self.bac_poll_prompt_buf}_ {RESET}"
+        elif self.status_message and (time.monotonic() - self.status_ts) < 10.0:
+            msg_line = f"{FG_BRIGHT_YELLOW}>> {self.status_message}{RESET}"
+        else:
+            msg_line = f"{DIM}[4] WriteProperty (e.g. AV:0=25.5@8 or AV:0=null@8)  |  [7] Live Trend + CSV  |  [9] Export{RESET}"
+        keys = f"{BOLD}[1]{RESET}Setup {BOLD}[2]{RESET}Start {BOLD}[3]{RESET}Stop {BOLD}[4]{RESET}Write {BOLD}[7]{RESET}Trend {BOLD}[9]{RESET}Export {BOLD}[0]{RESET}Menu"
+        footer = [f"{DIM}{'-' * cols}{RESET}", msg_line, f"{BG_DARK}{FG_BRIGHT_WHITE} {keys}{RESET}"]
+        body_rows = max(6, rows - len(header) - len(footer))
+
+        lines = [f"{BOLD}{FG_CYAN}  {'#':<5} {'TIME':<12} {'OK':<4} {'RTT':>7}  {'PRESENT VALUES'}{RESET}"]
+        show = samples[-(body_rows - 1) :] if samples else []
+        if not show:
+            lines.append(f"  {DIM}Waiting for BACnet ReadProperty samples...{RESET}")
+        else:
+            for s in reversed(show):
+                vals = ", ".join(f"{k}={v}" for k, v in s.values.items()) if s.values else (s.error or "-")
+                col = FG_BRIGHT_GREEN if s.ok else FG_RED
+                lines.append(f"  {col}#{s.seq:<4} {s.timestamp:<12} {'OK' if s.ok else 'ERR':<4} {(s.rtt_ms or 0):>6.1f}ms  {vals}{RESET}")
+        while len(lines) < body_rows:
+            lines.append("")
+        return header + [ansi_truncate(x, cols) for x in lines[:body_rows]] + footer
+
+    def _bacnet_sim_fields(self) -> List[dict]:
+        return [
+            {"key": "bind", "section": "1. Virtual Controller", "label": "Bind IP", "kind": "text", "hint": "0.0.0.0 (all NICs) or 127.0.0.1"},
+            {"key": "port", "section": "1. Virtual Controller", "label": "UDP Port", "kind": "int", "hint": "Default 47808 (0xBAC0)"},
+            {"key": "device_id", "section": "1. Virtual Controller", "label": "Device Instance", "kind": "int", "hint": "Unique BACnet Device ID (e.g. 1234)"},
+            {"key": "name", "section": "1. Virtual Controller", "label": "Device Name", "kind": "text", "hint": "Object-Name reported in ReadProperty"},
+            {"key": "pattern", "section": "2. Waveform", "label": "Value Pattern", "kind": "choice", "hint": "←/→ static / sine / increment / random"},
+            {"key": "interval", "section": "2. Waveform", "label": "Update Tick (s)", "kind": "float", "hint": "Seconds between waveform updates"},
+            {"key": "start", "section": "3. Action", "label": "Start BACnet Simulator", "kind": "action", "hint": "Press [Enter] or [Space] to start"},
+        ]
+
+    def _cycle_bac_sim_field(self, key: str, step: int) -> None:
+        if key == "pattern":
+            idx = (BACNET_SIM_PATTERNS.index(self.bac_sim_pattern) + step) % len(BACNET_SIM_PATTERNS)
+            self.bac_sim_pattern = BACNET_SIM_PATTERNS[idx]
+
+    def _start_bac_sim(self) -> bool:
+        self._stop_bac_sim()
+        try:
+            sim = BacnetSimDevice(
+                bind_host=self.bac_sim_bind,
+                port=self.bac_sim_port,
+                device_id=self.bac_sim_dev_id,
+                device_name=self.bac_sim_name,
+                pattern=self.bac_sim_pattern,
+                update_interval_sec=self.bac_sim_interval,
+            )
+            sim.start()
+            self.bac_sim_device = sim
+            self.bac_sim_port = sim.bound_port
+            self._set_status(f"BACnet Simulator running: Device {sim.device_id} on UDP {sim.bind_host}:{sim.bound_port}")
+            return True
+        except Exception as exc:
+            self._set_status(f"BACnet Sim start error: {exc}")
+            return False
+
+    def _commit_bac_sim_setup(self) -> bool:
+        try:
+            self.bac_sim_bind = (self.bac_sim_form.get("bind") or "0.0.0.0").strip()
+            self.bac_sim_port = max(0, min(65535, int((self.bac_sim_form.get("port") or "47808").strip())))
+            self.bac_sim_dev_id = max(0, min(4194302, int((self.bac_sim_form.get("device_id") or "1234").strip())))
+            self.bac_sim_name = (self.bac_sim_form.get("name") or "GBScanner-HVAC-Sim").strip()
+            self.bac_sim_interval = max(0.2, float((self.bac_sim_form.get("interval") or "0.8").strip()))
+            self._sync_bac_sim_form()
+        except ValueError as exc:
+            self._set_status(f"BACnet Sim setup error: {exc}")
+            return False
+        if not self._start_bac_sim():
+            return False
+        self.mode = "bacnet_sim"
+        return True
+
+    def _handle_bacnet_sim_setup_key(self, key: str) -> bool:
+        return self._handle_generic_setup_key(
+            key, self._bacnet_sim_fields(), "bac_sim_setup_cursor", self.bac_sim_form,
+            self.bac_sim_origin, self._cycle_bac_sim_field, self._commit_bac_sim_setup,
+        )
+
+    def _build_bacnet_sim_setup(self, cols: int, rows: int) -> List[str]:
+        def _val(k: str) -> str:
+            if k == "pattern":
+                return self.bac_sim_pattern.upper()
+            if k == "start":
+                return ">>> START BACnet SIMULATOR <<<"
+            return self.bac_sim_form.get(k, "")
+        return self._build_generic_setup("BACnet/IP Device Simulator Setup", self._bacnet_sim_fields(), self.bac_sim_setup_cursor, _val, cols, rows)
+
+    def _handle_bacnet_sim_key(self, key: str) -> bool:
+        pts = self.bac_sim_device.get_points_snapshot() if self.bac_sim_device else []
+        if self.bac_sim_prompt:
+            if key == "ESC":
+                self.bac_sim_prompt = False
+                self.bac_sim_prompt_buf = ""
+                return False
+            if key == "ENTER":
+                raw = self.bac_sim_prompt_buf.strip()
+                self.bac_sim_prompt = False
+                self.bac_sim_prompt_buf = ""
+                if self.bac_sim_device and pts and 0 <= self.bac_sim_pt_idx < len(pts) and raw:
+                    pt = pts[self.bac_sim_pt_idx]
+                    self.bac_sim_device.set_point_value(pt["key"], raw)
+                    self._set_status(f"Updated {pt['key']} ({pt['name']}) = {raw}")
+                return False
+            if key == "BACKSPACE":
+                self.bac_sim_prompt_buf = self.bac_sim_prompt_buf[:-1]
+            elif len(key) == 1 and key.isprintable():
+                self.bac_sim_prompt_buf += key
+            return False
+
+        if key in ("0", "ESC"):
+            self.mode = "bacnet_menu"
+            return False
+        if key == "1":
+            self.bac_sim_origin = "bacnet_sim"
+            self._sync_bac_sim_form()
+            self.mode = "bacnet_sim_setup"
+            return False
+        if key == "2":
+            self._start_bac_sim()
+            return False
+        if key == "3":
+            self._stop_bac_sim()
+            self._set_status("Stopped BACnet Simulator.")
+            return False
+        if key == "4" and self.bac_sim_device:
+            idx = (BACNET_SIM_PATTERNS.index(self.bac_sim_pattern) + 1) % len(BACNET_SIM_PATTERNS)
+            self.bac_sim_pattern = BACNET_SIM_PATTERNS[idx]
+            self.bac_sim_device.set_pattern(self.bac_sim_pattern)
+            self._set_status(f"BACnet Sim pattern -> {self.bac_sim_pattern.upper()}")
+            return False
+        if key in ("5", "ENTER") and self.bac_sim_device and pts:
+            self.bac_sim_prompt = True
+            self.bac_sim_prompt_buf = str(pts[self.bac_sim_pt_idx]["value"])
+            return False
+        if key == "7":
+            self._open_trend_view("bacnet_sim")
+            return False
+        if key == "UP" and self.bac_sim_pt_idx > 0:
+            self.bac_sim_pt_idx -= 1
+        elif key == "DOWN" and pts and self.bac_sim_pt_idx < len(pts) - 1:
+            self.bac_sim_pt_idx += 1
+        return False
+
+    def _build_bacnet_sim_view(self, cols: int, rows: int) -> List[str]:
+        sim = self.bac_sim_device
+        st = sim.get_stats() if sim else {"running": False, "points": [], "requests": 0, "who_is": 0, "reads": 0, "writes": 0}
+        pts = st["points"]
+        logs = sim.get_recent_logs(20) if sim else []
+        run_lbl = f"{FG_BRIGHT_GREEN}RUNNING{RESET}" if st["running"] else f"{FG_RED}STOPPED{RESET}"
+        header = [
+            f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — BACnet/IP Device Simulator {RESET}  "
+            f"Dev {self.bac_sim_dev_id} @ {self.bac_sim_bind}:{self.bac_sim_port}  {run_lbl}",
+            f"  {FG_CYAN}Pattern:{RESET} {self.bac_sim_pattern.upper()}  {FG_CYAN}Who-Is:{RESET} {st['who_is']}  "
+            f"{FG_CYAN}Reads:{RESET} {st['reads']}  {FG_CYAN}Writes:{RESET} {st['writes']}",
+            f"{DIM}{'-' * cols}{RESET}",
+        ]
+        if self.bac_sim_prompt and pts:
+            msg_line = f"{BG_DARK}{FG_BRIGHT_YELLOW} Set {pts[self.bac_sim_pt_idx]['key']} value: {self.bac_sim_prompt_buf}_ [Enter] Apply {RESET}"
+        elif self.status_message and (time.monotonic() - self.status_ts) < 10.0:
+            msg_line = f"{FG_BRIGHT_YELLOW}>> {self.status_message}{RESET}"
+        else:
+            msg_line = f"{DIM}↑/↓ Select Point  |  [4] Cycle Pattern  |  [5]/[Enter] Edit Value  |  [7] Live Trend{RESET}"
+        keys = f"{BOLD}[1]{RESET}Setup {BOLD}[2]{RESET}Start {BOLD}[3]{RESET}Stop {BOLD}[4]{RESET}Pattern {BOLD}[5]{RESET}Edit {BOLD}[7]{RESET}Trend {BOLD}[0]{RESET}Menu"
+        footer = [f"{DIM}{'-' * cols}{RESET}", msg_line, f"{BG_DARK}{FG_BRIGHT_WHITE} {keys}{RESET}"]
+        body_rows = max(6, rows - len(header) - len(footer))
+
+        if pts:
+            self.bac_sim_pt_idx = max(0, min(self.bac_sim_pt_idx, len(pts) - 1))
+        left_w = max(50, int(cols * 0.56)) if cols >= 100 else cols
+        left = [f"{BOLD}{FG_CYAN}  {'POINT':<8} {'NAME':<20} {'VALUE':>10} {'UNIT':<6} {'WR/PRIO'}{RESET}"]
+        for idx, p in enumerate(pts):
+            mk = ">" if idx == self.bac_sim_pt_idx else " "
+            wr = f"W(P{p['active_priority']})" if p["active_priority"] else ("W" if p["writable"] else "RO")
+            row = f"{mk} {p['key']:<8} {p['name']:<20} {str(p['value']):>10} {p['units']:<6} {wr}"
+            left.append(f"{REVERSE}{BOLD}{ansi_pad(row, left_w)}{RESET}" if idx == self.bac_sim_pt_idx else f"{FG_BRIGHT_WHITE}{row}{RESET}")
+        while len(left) < body_rows:
+            left.append("")
+
+        if cols >= 100:
+            right_w = cols - left_w - 3
+            right = [f"{BOLD}{FG_CYAN}Recent BACnet Requests:{RESET}"]
+            for lg in reversed(logs[-(body_rows - 1) :]):
+                c = FG_BRIGHT_GREEN if lg["ok"] else FG_RED
+                right.append(f"{c}{lg['timestamp']} {lg['service']:<12} {lg['detail']}{RESET}")
+            while len(right) < body_rows:
+                right.append("")
+            body = [f"{ansi_pad(left[i], left_w)} {DIM}|{RESET} {ansi_pad(right[i], right_w)}" for i in range(body_rows)]
+        else:
+            body = [ansi_truncate(x, cols) for x in left[:body_rows]]
+        return header + body + footer
+
+    # =========================================================================
+    # EtherNet/IP (ODVA CIP) Suite (Menu, Discovery, Poller/Writer, Simulator)
+    # =========================================================================
+
+    def _sync_eip_scan_form(self) -> None:
+        self.eip_scan_form = {
+            "target": self.eip_scan_target,
+            "port": str(self.eip_scan_port),
+            "timeout": str(self.eip_scan_timeout),
+        }
+
+    def _sync_eip_poll_form(self) -> None:
+        self.eip_poll_form = {
+            "ip": self.eip_poll_ip,
+            "port": str(self.eip_poll_port),
+            "targets": self.eip_poll_targets,
+            "slot": self.eip_poll_slot,
+            "interval": str(self.eip_poll_interval),
+            "count": str(self.eip_poll_count),
+            "timeout": str(self.eip_poll_timeout),
+        }
+
+    def _sync_eip_sim_form(self) -> None:
+        self.eip_sim_form = {
+            "bind": self.eip_sim_bind,
+            "port": str(self.eip_sim_port),
+            "name": self.eip_sim_name,
+            "interval": str(self.eip_sim_interval),
+        }
+
+    def _stop_eip_scan(self) -> None:
+        if self.eip_scan_cancel:
+            self.eip_scan_cancel.set()
+        if self.eip_scan_thread and self.eip_scan_thread.is_alive():
+            self.eip_scan_thread.join(timeout=1.0)
+        with self._lock:
+            self.eip_scanning = False
+
+    def _stop_eip_poll(self) -> None:
+        if self.eip_poll_cancel:
+            self.eip_poll_cancel.set()
+        if self.eip_poll_thread and self.eip_poll_thread.is_alive():
+            self.eip_poll_thread.join(timeout=1.0)
+        with self._lock:
+            self.eip_polling = False
+
+    def _stop_eip_sim(self) -> None:
+        if self.eip_sim_device:
+            try:
+                self.eip_sim_device.stop()
+            except Exception:
+                pass
+            self.eip_sim_device = None
+
+    def _eip_menu_items(self) -> List[Tuple[str, str, str]]:
+        sim_tag = " [RUNNING]" if (self.eip_sim_device and self.eip_sim_device.is_running) else ""
+        return [
+            ("1", "Device Discovery (ListIdentity)", self._tr("Broadcast/Unicast UDP 44818 ListIdentity -> Vendor, Product, Serial", "Quét UDP 44818 ListIdentity -> Hãng, Sản phẩm, Serial, Revision")),
+            ("2", "Tag / CIP Poller & Write", self._tr("Poll Logix Tags or CIP Class/Inst/Attr over TCP 44818 + Write & Trend", "Đọc Tag Logix hoặc CIP Class/Inst/Attr qua TCP 44818 + Ghi & Trend")),
+            ("3", f"EtherNet/IP PLC Simulator{sim_tag}", self._tr("Dual UDP+TCP 44818 virtual PLC (ListIdentity, CIP Assembly, Logix Tags)", "Giả lập PLC ảo UDP+TCP 44818 (ListIdentity, CIP Assembly, Logix Tags)")),
+            ("0", "Back to Main Menu", self._tr("Return to Main Menu", "Quay về Menu chính")),
+        ]
+
+    def _handle_eip_menu_key(self, key: str) -> bool:
+        items = self._eip_menu_items()
+        if key in ("0", "ESC"):
+            self.mode = "home_menu"
+            return False
+        if key == "1":
+            self._sync_eip_scan_form()
+            self.eip_scan_setup_cursor = 0
+            self.eip_scan_origin = "eip_menu"
+            self.mode = "eip_scan_setup"
+            return False
+        if key == "2":
+            self._sync_eip_poll_form()
+            self.eip_poll_setup_cursor = 0
+            self.eip_poll_origin = "eip_menu"
+            self.mode = "eip_poll_setup"
+            return False
+        if key == "3":
+            if self.eip_sim_device and self.eip_sim_device.is_running:
+                self.mode = "eip_sim"
+            else:
+                self._sync_eip_sim_form()
+                self.eip_sim_setup_cursor = 0
+                self.eip_sim_origin = "eip_menu"
+                self.mode = "eip_sim_setup"
+            return False
+        if key == "UP":
+            self.eip_menu_cursor = (self.eip_menu_cursor - 1) % len(items)
+        elif key in ("DOWN", "TAB"):
+            self.eip_menu_cursor = (self.eip_menu_cursor + 1) % len(items)
+        elif key in ("ENTER", " "):
+            return self._handle_eip_menu_key(items[self.eip_menu_cursor][0])
+        return False
+
+    def _build_eip_menu(self, cols: int, rows: int) -> List[str]:
+        items = self._eip_menu_items()
+        header = [
+            f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — EtherNet/IP Suite (ODVA CIP) {RESET}",
+            f"  {DIM}{self._tr('Press [1]..[3] or ↑/↓ + Enter · [0] Back to Main Menu', 'Chọn chức năng [1]..[3] hoặc ↑/↓ + Enter · [0] Quay về Menu chính')}{RESET}",
+            f"{DIM}{'-' * cols}{RESET}",
+        ]
+        body: List[str] = ["", f"  {BOLD}{FG_BRIGHT_CYAN}ETHERNET/IP (TCP/UDP 44818) DIAGNOSTICS & PLC SIMULATOR{RESET}", ""]
+        for idx, (num, title, desc) in enumerate(items):
+            if num == "0":
+                body.append("")
+            row = f"  [{num}]  {title:<32}  {desc}"
+            if idx == self.eip_menu_cursor:
+                body.append(f"{REVERSE}{BOLD}{ansi_pad(row, cols)}{RESET}")
+            else:
+                body.append(f"  {FG_BRIGHT_GREEN if num != '0' else FG_YELLOW}{BOLD}[{num}]{RESET}  {BOLD}{title:<32}{RESET}  {DIM}{desc}{RESET}")
+        footer = [
+            f"{DIM}{'-' * cols}{RESET}",
+            f"{BG_DARK}{FG_BRIGHT_WHITE} {BOLD}[1]{RESET}ListIdentity  {BOLD}[2]{RESET}Tag/CIP Poll  {BOLD}[3]{RESET}PLC Simulator  {BOLD}[0]{RESET}Main Menu{RESET}",
+        ]
+        avail = max(4, rows - len(header) - len(footer))
+        while len(body) < avail:
+            body.append("")
+        return header + body[:avail] + footer
+
+    def _eip_scan_fields(self) -> List[dict]:
+        return [
+            {"key": "target", "section": "1. ListIdentity Target", "label": "Broadcast / IP", "kind": "text", "hint": "255.255.255.255, subnet .255, or IP (127.0.0.1)"},
+            {"key": "port", "section": "1. ListIdentity Target", "label": "UDP Port", "kind": "int", "hint": "Default 44818 (0xAF12)"},
+            {"key": "timeout", "section": "1. ListIdentity Target", "label": "Listen Timeout (s)", "kind": "float", "hint": "Seconds to collect ListIdentity replies"},
+            {"key": "start", "section": "2. Action", "label": "Start ListIdentity Scan", "kind": "action", "hint": "Press [Enter] or [Space] to discover PLCs"},
+        ]
+
+    def _start_eip_scan(self) -> None:
+        self._stop_eip_scan()
+        cancel_ev = threading.Event()
+        self.eip_scan_cancel = cancel_ev
+        with self._lock:
+            self.eip_scan_result = EipScanResult(target=self.eip_scan_target, port=self.eip_scan_port)
+            self.eip_scan_idx = 0
+            self.eip_scanning = True
+
+        def _worker() -> None:
+            try:
+                res = discover_eip_devices(
+                    target=self.eip_scan_target,
+                    port=self.eip_scan_port,
+                    timeout_sec=self.eip_scan_timeout,
+                    stop_event=cancel_ev,
+                )
+                with self._lock:
+                    self.eip_scan_result = res
+                self._set_status(f"EtherNet/IP ListIdentity done: {res.online_count} device(s) in {res.elapsed_sec:.2f}s.")
+            except Exception as exc:
+                self._set_status(f"EtherNet/IP scan error: {exc}")
+            finally:
+                with self._lock:
+                    self.eip_scanning = False
+
+        self.eip_scan_thread = threading.Thread(target=_worker, daemon=True)
+        self.eip_scan_thread.start()
+        self._set_status(f"Sending EtherNet/IP ListIdentity to {self.eip_scan_target}:{self.eip_scan_port}...")
+
+    def _commit_eip_scan_setup(self) -> bool:
+        try:
+            self.eip_scan_target = (self.eip_scan_form.get("target") or "255.255.255.255").strip() or "255.255.255.255"
+            self.eip_scan_port = max(1, min(65535, int((self.eip_scan_form.get("port") or "44818").strip())))
+            self.eip_scan_timeout = max(0.3, float((self.eip_scan_form.get("timeout") or "2.0").strip()))
+            self._sync_eip_scan_form()
+        except ValueError as exc:
+            self._set_status(f"EtherNet/IP scan setup error: {exc}")
+            return False
+        self.mode = "eip_scan"
+        self._start_eip_scan()
+        return True
+
+    def _handle_eip_scan_setup_key(self, key: str) -> bool:
+        return self._handle_generic_setup_key(
+            key, self._eip_scan_fields(), "eip_scan_setup_cursor", self.eip_scan_form,
+            self.eip_scan_origin, lambda _k, _s: None, self._commit_eip_scan_setup,
+        )
+
+    def _build_eip_scan_setup(self, cols: int, rows: int) -> List[str]:
+        return self._build_generic_setup(
+            "EtherNet/IP Discovery Setup", self._eip_scan_fields(), self.eip_scan_setup_cursor,
+            lambda k: ">>> START ETHERNET/IP LISTIDENTITY <<<" if k == "start" else self.eip_scan_form.get(k, ""), cols, rows,
+        )
+
+    def _handle_eip_scan_key(self, key: str) -> bool:
+        if key in ("0", "ESC"):
+            self._stop_eip_scan()
+            self.mode = "eip_menu"
+            return False
+        if key == "1":
+            self._stop_eip_scan()
+            self.eip_scan_origin = "eip_scan"
+            self._sync_eip_scan_form()
+            self.mode = "eip_scan_setup"
+            return False
+        if key == "2":
+            self._start_eip_scan()
+            return False
+        if key == "3":
+            self._stop_eip_scan()
+            self._set_status("Stopped EtherNet/IP discovery.")
+            return False
+        with self._lock:
+            devs = list(self.eip_scan_result.devices) if self.eip_scan_result else []
+        if key in ("4", "ENTER") and devs and 0 <= self.eip_scan_idx < len(devs):
+            dev = devs[self.eip_scan_idx]
+            self.eip_poll_ip = dev.ip
+            self.eip_poll_port = dev.port
+            self._sync_eip_poll_form()
+            self.eip_poll_origin = "eip_scan"
+            self.mode = "eip_poll_setup"
+            return False
+        if key == "9" and self.eip_scan_result:
+            self.export_source = "eip_scan"
+            self.mode = "export"
+            return False
+        if key == "UP" and self.eip_scan_idx > 0:
+            self.eip_scan_idx -= 1
+        elif key == "DOWN" and devs and self.eip_scan_idx < len(devs) - 1:
+            self.eip_scan_idx += 1
+        return False
+
+    def _build_eip_scan_view(self, cols: int, rows: int) -> List[str]:
+        with self._lock:
+            res = self.eip_scan_result
+            devs = list(res.devices) if res else []
+            scanning = self.eip_scanning
+        st = f"{FG_YELLOW}SCANNING...{RESET}" if scanning else f"{FG_GREEN}DONE ({len(devs)} found){RESET}"
+        header = [
+            f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — EtherNet/IP Discovered Devices {RESET}  "
+            f"{FG_CYAN}Target:{RESET} {self.eip_scan_target}:{self.eip_scan_port}  {st}",
+            f"{DIM}{'-' * cols}{RESET}",
+        ]
+        msg_line = (
+            f"{FG_BRIGHT_YELLOW}>> {self.status_message}{RESET}"
+            if self.status_message and (time.monotonic() - self.status_ts) < 10.0
+            else f"{DIM}↑/↓ Select Device  |  [4]/[Enter] Open Tag/CIP Poller  |  [9] Export{RESET}"
+        )
+        keys = f"{BOLD}[1]{RESET}Setup  {BOLD}[2]{RESET}Rescan  {BOLD}[3]{RESET}Stop  {BOLD}[4]{RESET}Poll Tags  {BOLD}[9]{RESET}Export  {BOLD}[0]{RESET}Menu"
+        footer = [f"{DIM}{'-' * cols}{RESET}", msg_line, f"{BG_DARK}{FG_BRIGHT_WHITE} {keys}{RESET}"]
+        body_rows = max(6, rows - len(header) - len(footer))
+
+        if devs:
+            self.eip_scan_idx = max(0, min(self.eip_scan_idx, len(devs) - 1))
+        lines = [f"{BOLD}{FG_CYAN}  {'IP:PORT':<22} {'PRODUCT':<22} {'VENDOR':<24} {'REV':<6} {'SERIAL'}{RESET}"]
+        if not devs:
+            lines.append(f"  {DIM}{'Waiting for ListIdentity replies...' if scanning else 'No EtherNet/IP devices found. Press [2] Rescan or start [3] Simulator.'}{RESET}")
+        else:
+            for idx, d in enumerate(devs[: max(1, body_rows - 1)]):
+                mk = ">" if idx == self.eip_scan_idx else " "
+                row = f"{mk} {d.target:<22} {(d.product_name or '-')[:22]:<22} {d.vendor_name[:24]:<24} {d.revision:<6} {d.serial_hex}"
+                lines.append(f"{REVERSE}{BOLD}{ansi_pad(row, cols)}{RESET}" if idx == self.eip_scan_idx else f"{FG_BRIGHT_GREEN}{row}{RESET}")
+        while len(lines) < body_rows:
+            lines.append("")
+        return header + [ansi_truncate(x, cols) for x in lines[:body_rows]] + footer
+
+    def _eip_poll_fields(self) -> List[dict]:
+        return [
+            {"key": "ip", "section": "1. Target PLC", "label": "PLC IP", "kind": "text", "hint": "EtherNet/IP PLC IP (e.g. 127.0.0.1)"},
+            {"key": "port", "section": "1. Target PLC", "label": "TCP Port", "kind": "int", "hint": "Default 44818"},
+            {"key": "mode", "section": "2. Access Mode", "label": "Mode", "kind": "choice", "hint": "←/→ TAG (Logix Symbolic) or CIP (Class/Inst/Attr)"},
+            {"key": "targets", "section": "2. Access Mode", "label": "Tags / CIP Paths", "kind": "text", "hint": "TAG: Temp_C, Setpoint  |  CIP: 4/100/3, 1/1/1"},
+            {"key": "slot", "section": "2. Access Mode", "label": "CPU Slot (Opt)", "kind": "int", "hint": "Backplane slot for ControlLogix (e.g. 0), empty = direct"},
+            {"key": "interval", "section": "3. Polling", "label": "Interval (s)", "kind": "float", "hint": "Seconds between polls"},
+            {"key": "count", "section": "3. Polling", "label": "Cycles (0=Cont)", "kind": "int", "hint": "0 = continuous polling"},
+            {"key": "timeout", "section": "3. Polling", "label": "Timeout (s)", "kind": "float", "hint": "TCP socket timeout"},
+            {"key": "start", "section": "4. Action", "label": "Start EtherNet/IP Poll", "kind": "action", "hint": "Press [Enter] or [Space] to poll"},
+        ]
+
+    def _cycle_eip_poll_field(self, key: str, step: int) -> None:
+        if key == "mode":
+            self.eip_poll_mode = "cip" if self.eip_poll_mode == "tag" else "tag"
+            if self.eip_poll_mode == "cip" and "Temp_C" in self.eip_poll_form.get("targets", ""):
+                self.eip_poll_form["targets"] = "4/100/3, 1/1/1, 1/1/5"
+            elif self.eip_poll_mode == "tag" and "4/100/3" in self.eip_poll_form.get("targets", ""):
+                self.eip_poll_form["targets"] = "Temp_C, Pressure_Bar, Speed_RPM, Setpoint"
+
+    def _start_eip_poll(self) -> None:
+        self._stop_eip_poll()
+        cancel_ev = threading.Event()
+        self.eip_poll_cancel = cancel_ev
+        slot_val = int(self.eip_poll_slot) if self.eip_poll_slot.isdigit() else None
+        with self._lock:
+            self.eip_poll_result = EipPollResult(
+                ip=self.eip_poll_ip, port=self.eip_poll_port, mode=self.eip_poll_mode,
+                target_spec=self.eip_poll_targets, count=self.eip_poll_count, interval_sec=self.eip_poll_interval,
+            )
+            self.eip_poll_idx = 0
+            self.eip_polling = True
+
+        def _on_sample(s: EipPollSample) -> None:
+            with self._lock:
+                if self.eip_poll_result:
+                    self.eip_poll_result.samples.append(s)
+                    self.eip_poll_idx = len(self.eip_poll_result.samples) - 1
+            self._feed_trend_eip_sample(s)
+
+        def _worker() -> None:
+            try:
+                poll_eip_targets(
+                    ip=self.eip_poll_ip,
+                    target_spec=self.eip_poll_targets,
+                    mode=self.eip_poll_mode,
+                    port=self.eip_poll_port,
+                    interval_sec=self.eip_poll_interval,
+                    count=self.eip_poll_count,
+                    timeout_sec=self.eip_poll_timeout,
+                    slot=slot_val,
+                    stop_event=cancel_ev,
+                    on_sample=_on_sample,
+                )
+            except Exception as exc:
+                self._set_status(f"EtherNet/IP poll error: {exc}")
+            finally:
+                with self._lock:
+                    self.eip_polling = False
+
+        self.eip_poll_thread = threading.Thread(target=_worker, daemon=True)
+        self.eip_poll_thread.start()
+        self._set_status(f"Polling EtherNet/IP {self.eip_poll_ip}:{self.eip_poll_port} ({self.eip_poll_mode.upper()})...")
+
+    def _commit_eip_poll_setup(self) -> bool:
+        try:
+            self.eip_poll_ip = (self.eip_poll_form.get("ip") or "127.0.0.1").strip()
+            self.eip_poll_port = max(1, min(65535, int((self.eip_poll_form.get("port") or "44818").strip())))
+            self.eip_poll_targets = (self.eip_poll_form.get("targets") or "Temp_C").strip()
+            self.eip_poll_slot = (self.eip_poll_form.get("slot") or "").strip()
+            self.eip_poll_interval = max(0.1, float((self.eip_poll_form.get("interval") or "1.0").strip()))
+            self.eip_poll_count = max(0, int((self.eip_poll_form.get("count") or "0").strip()))
+            self.eip_poll_timeout = max(0.2, float((self.eip_poll_form.get("timeout") or "2.0").strip()))
+            self._sync_eip_poll_form()
+        except ValueError as exc:
+            self._set_status(f"EtherNet/IP poll setup error: {exc}")
+            return False
+        self.mode = "eip_poll"
+        self._start_eip_poll()
+        return True
+
+    def _handle_eip_poll_setup_key(self, key: str) -> bool:
+        return self._handle_generic_setup_key(
+            key, self._eip_poll_fields(), "eip_poll_setup_cursor", self.eip_poll_form,
+            self.eip_poll_origin, self._cycle_eip_poll_field, self._commit_eip_poll_setup,
+        )
+
+    def _build_eip_poll_setup(self, cols: int, rows: int) -> List[str]:
+        def _val(k: str) -> str:
+            if k == "mode":
+                return "TAG (Logix Symbolic)" if self.eip_poll_mode == "tag" else "CIP (Class/Inst/Attr)"
+            if k == "start":
+                return ">>> START ETHERNET/IP POLLER <<<"
+            return self.eip_poll_form.get(k, "")
+        return self._build_generic_setup("EtherNet/IP Poller Setup", self._eip_poll_fields(), self.eip_poll_setup_cursor, _val, cols, rows)
+
+    def _handle_eip_poll_key(self, key: str) -> bool:
+        if self.eip_poll_prompt:
+            if key == "ESC":
+                self.eip_poll_prompt = False
+                self.eip_poll_prompt_buf = ""
+                return False
+            if key == "ENTER":
+                raw = self.eip_poll_prompt_buf.strip()
+                self.eip_poll_prompt = False
+                self.eip_poll_prompt_buf = ""
+                if raw and "=" in raw:
+                    try:
+                        tag, right = raw.split("=", 1)
+                        if ":" in right:
+                            val_s, dt = right.rsplit(":", 1)
+                        else:
+                            val_s, dt = right, "REAL"
+                        slot_val = int(self.eip_poll_slot) if self.eip_poll_slot.isdigit() else None
+                        with EipClient(self.eip_poll_ip, port=self.eip_poll_port, slot=slot_val) as cli:
+                            ok, err = cli.write_tag(tag.strip(), val_s.strip(), dt.strip().upper())
+                        self._set_status(f"WriteTag {tag.strip()}={val_s.strip()} ({dt.upper()}) -> {'OK' if ok else err}")
+                    except Exception as exc:
+                        self._set_status(f"WriteTag error: {exc}")
+                return False
+            if key == "BACKSPACE":
+                self.eip_poll_prompt_buf = self.eip_poll_prompt_buf[:-1]
+            elif len(key) == 1 and key.isprintable():
+                self.eip_poll_prompt_buf += key
+            return False
+
+        if key in ("0", "ESC"):
+            self._stop_eip_poll()
+            self.mode = "eip_menu"
+            return False
+        if key == "1":
+            self._stop_eip_poll()
+            self.eip_poll_origin = "eip_poll"
+            self._sync_eip_poll_form()
+            self.mode = "eip_poll_setup"
+            return False
+        if key == "2":
+            self._start_eip_poll()
+            return False
+        if key == "3":
+            self._stop_eip_poll()
+            self._set_status("Stopped EtherNet/IP polling.")
+            return False
+        if key == "4":
+            self.eip_poll_prompt = True
+            self.eip_poll_prompt_buf = "Setpoint=55.5:REAL"
+            return False
+        if key == "7":
+            self._open_trend_view("eip")
+            return False
+        if key == "9" and self.eip_poll_result:
+            self.export_source = "eip_poll"
+            self.mode = "export"
+            return False
+        return False
+
+    def _build_eip_poll_view(self, cols: int, rows: int) -> List[str]:
+        with self._lock:
+            res = self.eip_poll_result
+            samples = list(res.samples) if res else []
+            polling = self.eip_polling
+        st = f"{FG_YELLOW}POLLING{RESET}" if polling else f"{FG_GREEN}IDLE{RESET}"
+        header = [
+            f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — EtherNet/IP Poller ({self.eip_poll_mode.upper()}) {RESET}  "
+            f"{FG_CYAN}{self.eip_poll_ip}:{self.eip_poll_port}{RESET}  {st}",
+            f"  {FG_CYAN}Targets:{RESET} {self.eip_poll_targets}   {FG_BRIGHT_GREEN}Samples:{RESET} {len(samples)}",
+            f"{DIM}{'-' * cols}{RESET}",
+        ]
+        if self.eip_poll_prompt:
+            msg_line = f"{BG_DARK}{FG_BRIGHT_YELLOW} WriteTag (TAG=VAL:TYPE, e.g. Setpoint=55.5:REAL or Run_Cmd=1:BOOL): {self.eip_poll_prompt_buf}_ {RESET}"
+        elif self.status_message and (time.monotonic() - self.status_ts) < 10.0:
+            msg_line = f"{FG_BRIGHT_YELLOW}>> {self.status_message}{RESET}"
+        else:
+            msg_line = f"{DIM}[4] WriteTag  |  [7] Live Trend + CSV  |  [9] Export  |  [0] EtherNet/IP Menu{RESET}"
+        keys = f"{BOLD}[1]{RESET}Setup {BOLD}[2]{RESET}Start {BOLD}[3]{RESET}Stop {BOLD}[4]{RESET}WriteTag {BOLD}[7]{RESET}Trend {BOLD}[9]{RESET}Export {BOLD}[0]{RESET}Menu"
+        footer = [f"{DIM}{'-' * cols}{RESET}", msg_line, f"{BG_DARK}{FG_BRIGHT_WHITE} {keys}{RESET}"]
+        body_rows = max(6, rows - len(header) - len(footer))
+
+        lines = [f"{BOLD}{FG_CYAN}  {'#':<5} {'TIME':<12} {'OK':<4} {'RTT':>7}  {'VALUES'}{RESET}"]
+        show = samples[-(body_rows - 1) :] if samples else []
+        if not show:
+            lines.append(f"  {DIM}Waiting for EtherNet/IP samples...{RESET}")
+        else:
+            for s in reversed(show):
+                vals = ", ".join(f"{k}={v}" for k, v in s.values.items()) if s.values else (s.error or "-")
+                col = FG_BRIGHT_GREEN if s.ok else FG_RED
+                lines.append(f"  {col}#{s.seq:<4} {s.timestamp:<12} {'OK' if s.ok else 'ERR':<4} {(s.rtt_ms or 0):>6.1f}ms  {vals}{RESET}")
+        while len(lines) < body_rows:
+            lines.append("")
+        return header + [ansi_truncate(x, cols) for x in lines[:body_rows]] + footer
+
+    def _eip_sim_fields(self) -> List[dict]:
+        return [
+            {"key": "bind", "section": "1. Virtual PLC", "label": "Bind IP", "kind": "text", "hint": "0.0.0.0 (all NICs) or 127.0.0.1"},
+            {"key": "port", "section": "1. Virtual PLC", "label": "TCP/UDP Port", "kind": "int", "hint": "Default 44818"},
+            {"key": "name", "section": "1. Virtual PLC", "label": "Product Name", "kind": "text", "hint": "Reported in ListIdentity & Identity Obj"},
+            {"key": "pattern", "section": "2. Waveform", "label": "Value Pattern", "kind": "choice", "hint": "←/→ static / sine / increment / random"},
+            {"key": "interval", "section": "2. Waveform", "label": "Update Tick (s)", "kind": "float", "hint": "Seconds between waveform updates"},
+            {"key": "start", "section": "3. Action", "label": "Start PLC Simulator", "kind": "action", "hint": "Press [Enter] or [Space] to start"},
+        ]
+
+    def _cycle_eip_sim_field(self, key: str, step: int) -> None:
+        if key == "pattern":
+            idx = (EIP_SIM_PATTERNS.index(self.eip_sim_pattern) + step) % len(EIP_SIM_PATTERNS)
+            self.eip_sim_pattern = EIP_SIM_PATTERNS[idx]
+
+    def _start_eip_sim(self) -> bool:
+        self._stop_eip_sim()
+        try:
+            sim = EipSimDevice(
+                bind_host=self.eip_sim_bind,
+                port=self.eip_sim_port,
+                product_name=self.eip_sim_name,
+                pattern=self.eip_sim_pattern,
+                update_interval_sec=self.eip_sim_interval,
+            )
+            sim.start()
+            self.eip_sim_device = sim
+            self.eip_sim_port = sim.bound_port
+            self._set_status(f"EtherNet/IP Simulator running: {sim.product_name} on TCP+UDP {sim.bind_host}:{sim.bound_port}")
+            return True
+        except Exception as exc:
+            self._set_status(f"EtherNet/IP Sim start error: {exc}")
+            return False
+
+    def _commit_eip_sim_setup(self) -> bool:
+        try:
+            self.eip_sim_bind = (self.eip_sim_form.get("bind") or "0.0.0.0").strip()
+            self.eip_sim_port = max(0, min(65535, int((self.eip_sim_form.get("port") or "44818").strip())))
+            self.eip_sim_name = (self.eip_sim_form.get("name") or "GBScanner-EIP-Sim").strip()
+            self.eip_sim_interval = max(0.2, float((self.eip_sim_form.get("interval") or "0.8").strip()))
+            self._sync_eip_sim_form()
+        except ValueError as exc:
+            self._set_status(f"EtherNet/IP Sim setup error: {exc}")
+            return False
+        if not self._start_eip_sim():
+            return False
+        self.mode = "eip_sim"
+        return True
+
+    def _handle_eip_sim_setup_key(self, key: str) -> bool:
+        return self._handle_generic_setup_key(
+            key, self._eip_sim_fields(), "eip_sim_setup_cursor", self.eip_sim_form,
+            self.eip_sim_origin, self._cycle_eip_sim_field, self._commit_eip_sim_setup,
+        )
+
+    def _build_eip_sim_setup(self, cols: int, rows: int) -> List[str]:
+        def _val(k: str) -> str:
+            if k == "pattern":
+                return self.eip_sim_pattern.upper()
+            if k == "start":
+                return ">>> START ETHERNET/IP SIMULATOR <<<"
+            return self.eip_sim_form.get(k, "")
+        return self._build_generic_setup("EtherNet/IP PLC Simulator Setup", self._eip_sim_fields(), self.eip_sim_setup_cursor, _val, cols, rows)
+
+    def _handle_eip_sim_key(self, key: str) -> bool:
+        tags = self.eip_sim_device.get_tags_snapshot() if self.eip_sim_device else []
+        if self.eip_sim_prompt:
+            if key == "ESC":
+                self.eip_sim_prompt = False
+                self.eip_sim_prompt_buf = ""
+                return False
+            if key == "ENTER":
+                raw = self.eip_sim_prompt_buf.strip()
+                self.eip_sim_prompt = False
+                self.eip_sim_prompt_buf = ""
+                if self.eip_sim_device and tags and 0 <= self.eip_sim_tag_idx < len(tags) and raw:
+                    tg = tags[self.eip_sim_tag_idx]
+                    self.eip_sim_device.set_tag_value(tg["name"], raw)
+                    self._set_status(f"Updated tag {tg['name']} = {raw}")
+                return False
+            if key == "BACKSPACE":
+                self.eip_sim_prompt_buf = self.eip_sim_prompt_buf[:-1]
+            elif len(key) == 1 and key.isprintable():
+                self.eip_sim_prompt_buf += key
+            return False
+
+        if key in ("0", "ESC"):
+            self.mode = "eip_menu"
+            return False
+        if key == "1":
+            self.eip_sim_origin = "eip_sim"
+            self._sync_eip_sim_form()
+            self.mode = "eip_sim_setup"
+            return False
+        if key == "2":
+            self._start_eip_sim()
+            return False
+        if key == "3":
+            self._stop_eip_sim()
+            self._set_status("Stopped EtherNet/IP Simulator.")
+            return False
+        if key == "4" and self.eip_sim_device:
+            idx = (EIP_SIM_PATTERNS.index(self.eip_sim_pattern) + 1) % len(EIP_SIM_PATTERNS)
+            self.eip_sim_pattern = EIP_SIM_PATTERNS[idx]
+            self.eip_sim_device.set_pattern(self.eip_sim_pattern)
+            self._set_status(f"EtherNet/IP Sim pattern -> {self.eip_sim_pattern.upper()}")
+            return False
+        if key in ("5", "ENTER") and self.eip_sim_device and tags:
+            self.eip_sim_prompt = True
+            self.eip_sim_prompt_buf = str(tags[self.eip_sim_tag_idx]["value"])
+            return False
+        if key == "7":
+            self._open_trend_view("eip_sim")
+            return False
+        if key == "UP" and self.eip_sim_tag_idx > 0:
+            self.eip_sim_tag_idx -= 1
+        elif key == "DOWN" and tags and self.eip_sim_tag_idx < len(tags) - 1:
+            self.eip_sim_tag_idx += 1
+        return False
+
+    def _build_eip_sim_view(self, cols: int, rows: int) -> List[str]:
+        sim = self.eip_sim_device
+        st = sim.get_stats() if sim else {"running": False, "tags": [], "sessions": 0, "list_identity": 0, "reads": 0, "writes": 0}
+        tags = st["tags"]
+        logs = sim.get_recent_logs(20) if sim else []
+        run_lbl = f"{FG_BRIGHT_GREEN}RUNNING{RESET}" if st["running"] else f"{FG_RED}STOPPED{RESET}"
+        header = [
+            f"{BG_BLUE}{FG_BRIGHT_WHITE}{BOLD} {__app_name__} v{__version__} — EtherNet/IP PLC Simulator {RESET}  "
+            f"{self.eip_sim_name} @ {self.eip_sim_bind}:{self.eip_sim_port}  {run_lbl}",
+            f"  {FG_CYAN}Pattern:{RESET} {self.eip_sim_pattern.upper()}  {FG_CYAN}Sessions:{RESET} {st['sessions']}  "
+            f"{FG_CYAN}ListID:{RESET} {st['list_identity']}  {FG_CYAN}Reads:{RESET} {st['reads']}  {FG_CYAN}Writes:{RESET} {st['writes']}",
+            f"{DIM}{'-' * cols}{RESET}",
+        ]
+        if self.eip_sim_prompt and tags:
+            msg_line = f"{BG_DARK}{FG_BRIGHT_YELLOW} Set tag '{tags[self.eip_sim_tag_idx]['name']}' value: {self.eip_sim_prompt_buf}_ [Enter] Apply {RESET}"
+        elif self.status_message and (time.monotonic() - self.status_ts) < 10.0:
+            msg_line = f"{FG_BRIGHT_YELLOW}>> {self.status_message}{RESET}"
+        else:
+            msg_line = f"{DIM}↑/↓ Select Tag  |  [4] Cycle Pattern  |  [5]/[Enter] Edit Value  |  [7] Live Trend{RESET}"
+        keys = f"{BOLD}[1]{RESET}Setup {BOLD}[2]{RESET}Start {BOLD}[3]{RESET}Stop {BOLD}[4]{RESET}Pattern {BOLD}[5]{RESET}Edit {BOLD}[7]{RESET}Trend {BOLD}[0]{RESET}Menu"
+        footer = [f"{DIM}{'-' * cols}{RESET}", msg_line, f"{BG_DARK}{FG_BRIGHT_WHITE} {keys}{RESET}"]
+        body_rows = max(6, rows - len(header) - len(footer))
+
+        if tags:
+            self.eip_sim_tag_idx = max(0, min(self.eip_sim_tag_idx, len(tags) - 1))
+        left_w = max(48, int(cols * 0.54)) if cols >= 100 else cols
+        left = [f"{BOLD}{FG_CYAN}  {'TAG NAME':<22} {'TYPE':<8} {'VALUE':>14}{RESET}"]
+        for idx, t in enumerate(tags):
+            mk = ">" if idx == self.eip_sim_tag_idx else " "
+            row = f"{mk} {t['name']:<22} {t['type']:<8} {str(t['value']):>14}"
+            left.append(f"{REVERSE}{BOLD}{ansi_pad(row, left_w)}{RESET}" if idx == self.eip_sim_tag_idx else f"{FG_BRIGHT_WHITE}{row}{RESET}")
+        while len(left) < body_rows:
+            left.append("")
+
+        if cols >= 100:
+            right_w = cols - left_w - 3
+            right = [f"{BOLD}{FG_CYAN}Recent EtherNet/IP / CIP Requests:{RESET}"]
+            for lg in reversed(logs[-(body_rows - 1) :]):
+                c = FG_BRIGHT_GREEN if lg["ok"] else FG_RED
+                right.append(f"{c}{lg['timestamp']} {lg['service']:<14} {lg['detail']}{RESET}")
+            while len(right) < body_rows:
+                right.append("")
+            body = [f"{ansi_pad(left[i], left_w)} {DIM}|{RESET} {ansi_pad(right[i], right_w)}" for i in range(body_rows)]
+        else:
+            body = [ansi_truncate(x, cols) for x in left[:body_rows]]
+        return header + body + footer
+
 # === cli.py ===
 """CLI entry point and non-interactive detailed output renderers for GBScanner."""
 
@@ -20281,6 +29078,7 @@ import sys
 import threading
 import time
 from typing import Any, Dict, List, Optional
+
 
 
 
@@ -20440,6 +29238,41 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--mqtt-count", type=int, default=None, help="Message count (default: 1 for pub, 0=continuous for sub)")
     p.add_argument("--mqtt-interval", type=float, default=1.0, help="Seconds between auto-publish messages (default: 1.0)")
     p.add_argument("--mqtt-require-auth", action="store_true", help="Mini MQTT Broker requires username/password")
+    p.add_argument("--mqtt-version", choices=list(MQTT_VERSIONS), default="auto", help="MQTT protocol version: auto (5.0 -> 3.1.1), 5.0, or 3.1.1")
+    p.add_argument("--mqtt-content-type", default="", help="MQTT 5.0 Content-Type property for publish (e.g. application/json)")
+    p.add_argument("--mqtt-msg-expiry", type=int, default=0, help="MQTT 5.0 Message Expiry Interval in seconds (default: 0)")
+    p.add_argument("--mqtt-user-prop", default="", help="MQTT 5.0 User Properties as 'key=val, key2=val2'")
+    p.add_argument("--bacnet-scan", nargs="?", const="255.255.255.255", metavar="TARGET", help="Discover BACnet/IP devices via Who-Is (default: 255.255.255.255)")
+    p.add_argument("--bacnet-poll", metavar="IP", help="Poll BACnet/IP points present-value from device IP")
+    p.add_argument("--bacnet-write", metavar="IP", help="WriteProperty to BACnet/IP device IP (use --bacnet-point & --bacnet-value)")
+    p.add_argument("--bacnet-sim", nargs="?", const="0.0.0.0", metavar="BIND_IP", help="Run BACnet/IP virtual HVAC/BMS controller simulator")
+    p.add_argument("--bacnet-port", type=int, default=BACNET_DEFAULT_PORT, help=f"BACnet/IP UDP port (default: {BACNET_DEFAULT_PORT})")
+    p.add_argument("--bacnet-id", type=int, default=1234, help="BACnet Simulator Device Instance ID (default: 1234)")
+    p.add_argument("--bacnet-name", default="GBScanner-HVAC-Sim", help="BACnet Simulator Device Name")
+    p.add_argument("--bacnet-low", type=int, default=None, help="Optional Who-Is low device instance limit")
+    p.add_argument("--bacnet-high", type=int, default=None, help="Optional Who-Is high device instance limit")
+    p.add_argument("--bacnet-points", default="AI:0, AI:1, AV:0, BI:0", help="Comma-separated BACnet points (e.g. AI:0, AV:0, BI:0)")
+    p.add_argument("--bacnet-point", default="AV:0", help="Target BACnet point for --bacnet-write (e.g. AV:0)")
+    p.add_argument("--bacnet-value", default="21.0", help="Value for --bacnet-write (use 'null' to relinquish)")
+    p.add_argument("--bacnet-priority", type=int, default=None, help="Optional BACnet WriteProperty priority (1..16)")
+    p.add_argument("--bacnet-pattern", choices=list(BACNET_SIM_PATTERNS), default="sine", help="BACnet Simulator waveform pattern")
+    p.add_argument("--bacnet-count", type=int, default=5, help="Poll cycles for --bacnet-poll (0 = continuous, default: 5)")
+    p.add_argument("--bacnet-interval", type=float, default=1.0, help="Seconds between --bacnet-poll cycles")
+    p.add_argument("--eip-scan", nargs="?", const="255.255.255.255", metavar="TARGET", help="Discover EtherNet/IP devices via UDP ListIdentity")
+    p.add_argument("--eip-poll", metavar="IP", help="Poll EtherNet/IP tags or CIP attributes from PLC IP")
+    p.add_argument("--eip-write", metavar="IP", help="WriteTag to EtherNet/IP PLC IP (use --eip-tag & --eip-value)")
+    p.add_argument("--eip-sim", nargs="?", const="0.0.0.0", metavar="BIND_IP", help="Run EtherNet/IP dual UDP+TCP virtual PLC simulator")
+    p.add_argument("--eip-port", type=int, default=EIP_DEFAULT_PORT, help=f"EtherNet/IP TCP/UDP port (default: {EIP_DEFAULT_PORT})")
+    p.add_argument("--eip-mode", choices=["tag", "cip"], default="tag", help="EtherNet/IP poll mode: tag or cip (default: tag)")
+    p.add_argument("--eip-targets", default="Temp_C, Pressure_Bar, Speed_RPM, Setpoint", help="Comma-separated Logix tag names or CIP paths (class/inst/attr)")
+    p.add_argument("--eip-slot", type=int, default=None, help="Optional ControlLogix backplane CPU slot")
+    p.add_argument("--eip-tag", default="Setpoint", help="Tag name for --eip-write")
+    p.add_argument("--eip-value", default="50.0", help="Value for --eip-write")
+    p.add_argument("--eip-dtype", choices=list(CIP_TYPE_CODES.keys()), default="REAL", help="CIP data type for --eip-write (default: REAL)")
+    p.add_argument("--eip-name", default="GBScanner-EIP-Sim", help="EtherNet/IP Simulator Product Name")
+    p.add_argument("--eip-pattern", choices=list(EIP_SIM_PATTERNS), default="sine", help="EtherNet/IP Simulator waveform pattern")
+    p.add_argument("--eip-count", type=int, default=5, help="Poll cycles for --eip-poll (0 = continuous, default: 5)")
+    p.add_argument("--eip-interval", type=float, default=1.0, help="Seconds between --eip-poll cycles")
     p.add_argument("--rest", metavar="URL", help="Send HTTP/HTTPS REST API query to URL")
     p.add_argument("--rest-method", choices=list(REST_METHODS), default="GET", help="HTTP method for --rest (default: GET)")
     p.add_argument("--rest-header", action="append", metavar="HEADER", help="Custom header 'Key: Value' (repeatable or ';'-separated)")
@@ -20495,6 +29328,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ws-count", type=int, default=0, help="Number of RX frames to receive before exiting --ws-client (0 = continuous)")
     p.add_argument("--trend-csv", metavar="FILE", help="Open and plot a recorded/exported CSV file in Trend Viewer")
     p.add_argument("--trend-style", choices=list(TREND_STYLES), default="line", help="Chart style for --trend-csv (default: line)")
+    p.add_argument(
+        "--web",
+        nargs="?",
+        const="127.0.0.1",
+        metavar="BIND_IP",
+        help="Launch the Web UI server in browser (default: 127.0.0.1; use 0.0.0.0 for LAN access)",
+    )
+    p.add_argument("--web-port", type=int, default=8888, help="Web UI HTTP port (default: 8888)")
+    p.add_argument("--web-open", action="store_true", help="Automatically open the Web UI URL in the default browser")
+    p.add_argument("--lang", choices=["en", "vi"], default="en", help="UI language for TUI and Web UI: en or vi (default: en)")
     p.add_argument("--mb-port", type=int, default=502, help="Modbus TCP port (default: 502)")
     p.add_argument("--mb-unit", type=int, default=1, help="Modbus Unit/Slave ID (default: 1)")
     p.add_argument(
@@ -21230,7 +30073,7 @@ def run_mqtt_scan_cli(args: argparse.Namespace) -> int:
     def _on_found(b: MqttBrokerEntry) -> None:
         rtt_s = f"{b.rtt_ms:.2f}ms" if b.rtt_ms is not None else "-"
         info = b.sys_broker_version or b.note or "-"
-        print(f"  [ONLINE] {b.target:<26} {b.auth_status.upper():<14} RTT={rtt_s:>8} | {info}")
+        print(f"  [ONLINE] {b.target:<26} v{b.protocol_version:<5} {b.auth_status.upper():<14} RTT={rtt_s:>8} | {info}")
 
     try:
         res = scan_mqtt_brokers(
@@ -21243,6 +30086,7 @@ def run_mqtt_scan_cli(args: argparse.Namespace) -> int:
             timeout=max(args.timeout, 0.2),
             workers=min(args.workers, 64),
             max_hosts=args.max_hosts,
+            version=args.mqtt_version,
             on_found=_on_found,
             cancel_event=cancel_ev,
         )
@@ -21296,6 +30140,7 @@ def run_mqtt_sub_cli(args: argparse.Namespace) -> int:
             tls_verify=args.mqtt_tls_verify,
             timeout=max(args.timeout, 2.0),
             on_message=_on_msg,
+            version=args.mqtt_version,
         )
         client.connect()
         client.subscribe(topics, qos=args.mqtt_qos)
@@ -21346,6 +30191,10 @@ def run_mqtt_pub_cli(args: argparse.Namespace) -> int:
             use_tls=args.mqtt_tls,
             tls_verify=args.mqtt_tls_verify,
             timeout=max(args.timeout, 2.0),
+            version=args.mqtt_version,
+            content_type=args.mqtt_content_type,
+            message_expiry=args.mqtt_msg_expiry,
+            user_properties=parse_mqtt_user_props(args.mqtt_user_prop),
         )
         client.connect()
         pub = MqttAutoPublisher(
@@ -21735,6 +30584,208 @@ def run_ws_client_cli(args: argparse.Namespace) -> int:
     return 0
 
 
+def run_bacnet_scan_cli(args: argparse.Namespace) -> int:
+    print(f"\n=== {__app_name__} v{__version__} | BACnet/IP Discovery ({args.bacnet_scan}:{args.bacnet_port}) ===")
+    res = discover_bacnet_devices(
+        target=args.bacnet_scan,
+        port=args.bacnet_port,
+        timeout_sec=max(args.timeout, 1.0),
+        low_limit=args.bacnet_low,
+        high_limit=args.bacnet_high,
+        enrich=True,
+    )
+    if not res.devices:
+        print("No BACnet/IP devices replied.")
+    else:
+        print(f"{'DEV ID':<8} {'IP:PORT':<22} {'NAME':<22} {'VENDOR':<26} {'MODEL':<18} {'RTT'}")
+        print("-" * 106)
+        for d in res.devices:
+            print(f"{d.device_id:<8} {d.target:<22} {(d.object_name or '-')[:21]:<22} {d.vendor_name[:25]:<26} {(d.model_name or '-')[:17]:<18} {d.rtt_ms or '-'}ms")
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as fh:
+            fh.write(export_bacnet_scan_json(res))
+        print(f"Saved JSON -> {args.json}")
+    if args.csv:
+        with open(args.csv, "w", encoding="utf-8") as fh:
+            fh.write(export_bacnet_scan_csv(res))
+        print(f"Saved CSV -> {args.csv}")
+    if args.md:
+        with open(args.md, "w", encoding="utf-8") as fh:
+            fh.write(export_bacnet_scan_markdown(res))
+        print(f"Saved Markdown -> {args.md}")
+    return 0
+
+
+def run_bacnet_poll_cli(args: argparse.Namespace) -> int:
+    print(f"\n=== {__app_name__} v{__version__} | BACnet/IP Poller ({args.bacnet_poll}:{args.bacnet_port}) ===")
+    print(f"  Points: {args.bacnet_points} | Cycles: {args.bacnet_count or 'continuous'} | Interval: {args.bacnet_interval}s\n")
+
+    def _on_s(s: Any) -> None:
+        vals = ", ".join(f"{k}={v}" for k, v in s.values.items()) if s.values else (s.error or "-")
+        print(f"  [#{s.seq:<4} {s.timestamp}] {'OK ' if s.ok else 'ERR'} ({s.rtt_ms or 0:.1f}ms) {vals}")
+
+    try:
+        res = poll_bacnet_points(
+            ip=args.bacnet_poll,
+            points_spec=args.bacnet_points,
+            port=args.bacnet_port,
+            interval_sec=args.bacnet_interval,
+            count=args.bacnet_count,
+            timeout_sec=max(args.timeout, 1.0),
+            on_sample=_on_s,
+        )
+    except KeyboardInterrupt:
+        return 0
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as fh:
+            fh.write(export_bacnet_poll_json(res))
+    if args.csv:
+        with open(args.csv, "w", encoding="utf-8") as fh:
+            fh.write(export_bacnet_poll_csv(res))
+    if args.md:
+        with open(args.md, "w", encoding="utf-8") as fh:
+            fh.write(export_bacnet_poll_markdown(res))
+    return 0
+
+
+def run_bacnet_write_cli(args: argparse.Namespace) -> int:
+    try:
+        ot, inst = bacnet_parse_object_ref(args.bacnet_point)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    ok, err, rtt = bacnet_write_property(
+        args.bacnet_write, ot, inst, args.bacnet_value, priority=args.bacnet_priority, port=args.bacnet_port, timeout_sec=max(args.timeout, 1.0)
+    )
+    if ok:
+        print(f"BACnet WriteProperty OK: {args.bacnet_point}={args.bacnet_value} (prio={args.bacnet_priority or 'default'}, {rtt:.1f}ms)")
+        return 0
+    print(f"BACnet WriteProperty FAILED: {err}", file=sys.stderr)
+    return 1
+
+
+def run_bacnet_sim_cli(args: argparse.Namespace) -> int:
+    sim = BacnetSimDevice(
+        bind_host=args.bacnet_sim,
+        port=args.bacnet_port,
+        device_id=args.bacnet_id,
+        device_name=args.bacnet_name,
+        pattern=args.bacnet_pattern,
+    )
+    sim.start()
+    print(f"\n=== {__app_name__} v{__version__} | BACnet/IP Simulator ===")
+    print(f"  Listening : UDP {sim.bind_host}:{sim.bound_port} | Device ID: {sim.device_id} ({sim.device_name}) | Pattern: {sim.pattern}")
+    print("  Press Ctrl+C to stop...")
+    try:
+        while sim.is_running:
+            time.sleep(0.25)
+    except KeyboardInterrupt:
+        print("\nStopping BACnet/IP Simulator...")
+    finally:
+        sim.stop()
+    return 0
+
+
+def run_eip_scan_cli(args: argparse.Namespace) -> int:
+    print(f"\n=== {__app_name__} v{__version__} | EtherNet/IP ListIdentity ({args.eip_scan}:{args.eip_port}) ===")
+    res = discover_eip_devices(target=args.eip_scan, port=args.eip_port, timeout_sec=max(args.timeout, 1.0))
+    if not res.devices:
+        print("No EtherNet/IP devices replied.")
+    else:
+        print(f"{'IP:PORT':<22} {'PRODUCT':<22} {'VENDOR':<28} {'REV':<6} {'SERIAL':<12} {'RTT'}")
+        print("-" * 100)
+        for d in res.devices:
+            print(f"{d.target:<22} {(d.product_name or '-')[:21]:<22} {d.vendor_name[:27]:<28} {d.revision:<6} {d.serial_hex:<12} {d.rtt_ms or '-'}ms")
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as fh:
+            fh.write(export_eip_scan_json(res))
+        print(f"Saved JSON -> {args.json}")
+    if args.csv:
+        with open(args.csv, "w", encoding="utf-8") as fh:
+            fh.write(export_eip_scan_csv(res))
+        print(f"Saved CSV -> {args.csv}")
+    if args.md:
+        with open(args.md, "w", encoding="utf-8") as fh:
+            fh.write(export_eip_scan_markdown(res))
+        print(f"Saved Markdown -> {args.md}")
+    return 0
+
+
+def run_eip_poll_cli(args: argparse.Namespace) -> int:
+    print(f"\n=== {__app_name__} v{__version__} | EtherNet/IP Poller ({args.eip_poll}:{args.eip_port} mode={args.eip_mode}) ===")
+    print(f"  Targets: {args.eip_targets} | Cycles: {args.eip_count or 'continuous'} | Interval: {args.eip_interval}s\n")
+
+    def _on_s(s: Any) -> None:
+        vals = ", ".join(f"{k}={v}" for k, v in s.values.items()) if s.values else (s.error or "-")
+        print(f"  [#{s.seq:<4} {s.timestamp}] {'OK ' if s.ok else 'ERR'} ({s.rtt_ms or 0:.1f}ms) {vals}")
+
+    try:
+        res = poll_eip_targets(
+            ip=args.eip_poll,
+            target_spec=args.eip_targets,
+            mode=args.eip_mode,
+            port=args.eip_port,
+            interval_sec=args.eip_interval,
+            count=args.eip_count,
+            timeout_sec=max(args.timeout, 1.5),
+            slot=args.eip_slot,
+            on_sample=_on_s,
+        )
+    except KeyboardInterrupt:
+        return 0
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as fh:
+            fh.write(export_eip_poll_json(res))
+    if args.csv:
+        with open(args.csv, "w", encoding="utf-8") as fh:
+            fh.write(export_eip_poll_csv(res))
+    if args.md:
+        with open(args.md, "w", encoding="utf-8") as fh:
+            fh.write(export_eip_poll_markdown(res))
+    return 0
+
+
+def run_eip_write_cli(args: argparse.Namespace) -> int:
+    try:
+        with EipClient(args.eip_write, port=args.eip_port, timeout_sec=max(args.timeout, 1.5), slot=args.eip_slot) as cli:
+            ok, err = cli.write_tag(args.eip_tag, args.eip_value, args.eip_dtype)
+    except Exception as exc:
+        print(f"EtherNet/IP WriteTag FAILED: {exc}", file=sys.stderr)
+        return 1
+    if ok:
+        print(f"EtherNet/IP WriteTag OK: {args.eip_tag}={args.eip_value} ({args.eip_dtype})")
+        return 0
+    print(f"EtherNet/IP WriteTag FAILED: {err}", file=sys.stderr)
+    return 1
+
+
+def run_eip_sim_cli(args: argparse.Namespace) -> int:
+    sim = EipSimDevice(
+        bind_host=args.eip_sim,
+        port=args.eip_port,
+        product_name=args.eip_name,
+        pattern=args.eip_pattern,
+    )
+    sim.start()
+    print(f"\n=== {__app_name__} v{__version__} | EtherNet/IP PLC Simulator ===")
+    print(f"  Listening : TCP+UDP {sim.bind_host}:{sim.bound_port} | Product: {sim.product_name} | Pattern: {sim.pattern}")
+    print("  Press Ctrl+C to stop...")
+    try:
+        while sim.is_running:
+            time.sleep(0.25)
+    except KeyboardInterrupt:
+        print("\nStopping EtherNet/IP Simulator...")
+    finally:
+        sim.stop()
+    return 0
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -21821,6 +30872,71 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.ws_client:
         return run_ws_client_cli(args)
 
+    if args.bacnet_scan is not None:
+        return run_bacnet_scan_cli(args)
+
+    if args.bacnet_poll:
+        return run_bacnet_poll_cli(args)
+
+    if args.bacnet_write:
+        return run_bacnet_write_cli(args)
+
+    if args.bacnet_sim is not None:
+        return run_bacnet_sim_cli(args)
+
+    if args.eip_scan is not None:
+        return run_eip_scan_cli(args)
+
+    if args.eip_poll:
+        return run_eip_poll_cli(args)
+
+    if args.eip_write:
+        return run_eip_write_cli(args)
+
+    if args.eip_sim is not None:
+        return run_eip_sim_cli(args)
+
+    if args.web is not None:
+        try:
+            web_srv = GBScannerWebServer(
+                bind_ip=args.web,
+                port=args.web_port,
+                lang=args.lang,
+            )
+            web_srv.start()
+        except (ValueError, OSError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+
+        host, bound_port = web_srv.bound_address
+        local_url = f"http://{'127.0.0.1' if host == '0.0.0.0' else host}:{bound_port}"
+        print()
+        print(f"=== {__app_name__} v{__version__} | Web UI Server ({args.lang.upper()}) ===")
+        print(f"  Local URL : {local_url}")
+        if host == "0.0.0.0":
+            lan_ips = [i.ip for i in detect_local_interfaces() if not i.is_loopback]
+            if lan_ips:
+                print(f"  LAN URLs  : {', '.join(f'http://{ip}:{bound_port}' for ip in lan_ips[:4])}")
+        print("  Press Ctrl+C to stop...")
+        print()
+
+        if args.web_open:
+            try:
+                import webbrowser
+
+                webbrowser.open(local_url)
+            except Exception:
+                pass
+
+        try:
+            while web_srv.is_running:
+                time.sleep(0.25)
+        except KeyboardInterrupt:
+            print("\nStopping GBScanner Web UI Server...")
+        finally:
+            web_srv.stop()
+        return 0
+
     if args.trend_csv:
         try:
             session = load_trend_from_csv(args.trend_csv)
@@ -21859,6 +30975,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             workers=args.workers,
             do_snmp=args.snmp,
             initial_trend_csv=args.trend_csv,
+            lang=args.lang,
         )
         if tui.trend_session is not None:
             tui.trend_session.style = args.trend_style
@@ -21908,6 +31025,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         timeout=args.timeout,
         workers=args.workers,
         do_snmp=args.snmp,
+        lang=args.lang,
     )
     tui.run()
     return 0

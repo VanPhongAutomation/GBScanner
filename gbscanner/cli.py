@@ -9,6 +9,36 @@ import time
 from typing import Any, Dict, List, Optional
 
 from . import __app_name__, __version__
+from .bacnet import (
+    BACNET_DEFAULT_PORT,
+    BACNET_SIM_PATTERNS,
+    BacnetSimDevice,
+    bacnet_parse_object_ref,
+    bacnet_write_property,
+    discover_bacnet_devices,
+    export_bacnet_poll_csv,
+    export_bacnet_poll_json,
+    export_bacnet_poll_markdown,
+    export_bacnet_scan_csv,
+    export_bacnet_scan_json,
+    export_bacnet_scan_markdown,
+    poll_bacnet_points,
+)
+from .ethernet_ip import (
+    CIP_TYPE_CODES,
+    EIP_DEFAULT_PORT,
+    EIP_SIM_PATTERNS,
+    EipClient,
+    EipSimDevice,
+    discover_eip_devices,
+    export_eip_poll_csv,
+    export_eip_poll_json,
+    export_eip_poll_markdown,
+    export_eip_scan_csv,
+    export_eip_scan_json,
+    export_eip_scan_markdown,
+    poll_eip_targets,
+)
 from .interfaces import (
     export_interfaces_json,
     export_interfaces_markdown,
@@ -61,6 +91,7 @@ from .models import (
 )
 from .mqtt import (
     MQTT_SIM_PATTERNS,
+    MQTT_VERSIONS,
     MiniMqttBroker,
     MqttAutoPublisher,
     MqttClient,
@@ -71,6 +102,7 @@ from .mqtt import (
     export_mqtt_scan_json,
     export_mqtt_scan_markdown,
     parse_mqtt_topics_spec,
+    parse_mqtt_user_props,
     scan_mqtt_brokers,
 )
 from .probes import export_ping_csv, export_ping_json, export_ping_markdown, run_ping_session
@@ -93,6 +125,7 @@ from .targets import PORT_PRESETS, detect_local_interfaces, parse_ports_spec, pa
 from .trend import TREND_STYLES, load_trend_from_csv, render_trend_chart
 from .tui import ScannerTUI, strip_ansi
 from .usb import export_usb_json, export_usb_markdown, scan_usb_ports
+from .web_server import GBScannerWebServer
 from .websocket import (
     WS_REPLY_MODES,
     WS_SIM_PATTERNS,
@@ -255,6 +288,41 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--mqtt-count", type=int, default=None, help="Message count (default: 1 for pub, 0=continuous for sub)")
     p.add_argument("--mqtt-interval", type=float, default=1.0, help="Seconds between auto-publish messages (default: 1.0)")
     p.add_argument("--mqtt-require-auth", action="store_true", help="Mini MQTT Broker requires username/password")
+    p.add_argument("--mqtt-version", choices=list(MQTT_VERSIONS), default="auto", help="MQTT protocol version: auto (5.0 -> 3.1.1), 5.0, or 3.1.1")
+    p.add_argument("--mqtt-content-type", default="", help="MQTT 5.0 Content-Type property for publish (e.g. application/json)")
+    p.add_argument("--mqtt-msg-expiry", type=int, default=0, help="MQTT 5.0 Message Expiry Interval in seconds (default: 0)")
+    p.add_argument("--mqtt-user-prop", default="", help="MQTT 5.0 User Properties as 'key=val, key2=val2'")
+    p.add_argument("--bacnet-scan", nargs="?", const="255.255.255.255", metavar="TARGET", help="Discover BACnet/IP devices via Who-Is (default: 255.255.255.255)")
+    p.add_argument("--bacnet-poll", metavar="IP", help="Poll BACnet/IP points present-value from device IP")
+    p.add_argument("--bacnet-write", metavar="IP", help="WriteProperty to BACnet/IP device IP (use --bacnet-point & --bacnet-value)")
+    p.add_argument("--bacnet-sim", nargs="?", const="0.0.0.0", metavar="BIND_IP", help="Run BACnet/IP virtual HVAC/BMS controller simulator")
+    p.add_argument("--bacnet-port", type=int, default=BACNET_DEFAULT_PORT, help=f"BACnet/IP UDP port (default: {BACNET_DEFAULT_PORT})")
+    p.add_argument("--bacnet-id", type=int, default=1234, help="BACnet Simulator Device Instance ID (default: 1234)")
+    p.add_argument("--bacnet-name", default="GBScanner-HVAC-Sim", help="BACnet Simulator Device Name")
+    p.add_argument("--bacnet-low", type=int, default=None, help="Optional Who-Is low device instance limit")
+    p.add_argument("--bacnet-high", type=int, default=None, help="Optional Who-Is high device instance limit")
+    p.add_argument("--bacnet-points", default="AI:0, AI:1, AV:0, BI:0", help="Comma-separated BACnet points (e.g. AI:0, AV:0, BI:0)")
+    p.add_argument("--bacnet-point", default="AV:0", help="Target BACnet point for --bacnet-write (e.g. AV:0)")
+    p.add_argument("--bacnet-value", default="21.0", help="Value for --bacnet-write (use 'null' to relinquish)")
+    p.add_argument("--bacnet-priority", type=int, default=None, help="Optional BACnet WriteProperty priority (1..16)")
+    p.add_argument("--bacnet-pattern", choices=list(BACNET_SIM_PATTERNS), default="sine", help="BACnet Simulator waveform pattern")
+    p.add_argument("--bacnet-count", type=int, default=5, help="Poll cycles for --bacnet-poll (0 = continuous, default: 5)")
+    p.add_argument("--bacnet-interval", type=float, default=1.0, help="Seconds between --bacnet-poll cycles")
+    p.add_argument("--eip-scan", nargs="?", const="255.255.255.255", metavar="TARGET", help="Discover EtherNet/IP devices via UDP ListIdentity")
+    p.add_argument("--eip-poll", metavar="IP", help="Poll EtherNet/IP tags or CIP attributes from PLC IP")
+    p.add_argument("--eip-write", metavar="IP", help="WriteTag to EtherNet/IP PLC IP (use --eip-tag & --eip-value)")
+    p.add_argument("--eip-sim", nargs="?", const="0.0.0.0", metavar="BIND_IP", help="Run EtherNet/IP dual UDP+TCP virtual PLC simulator")
+    p.add_argument("--eip-port", type=int, default=EIP_DEFAULT_PORT, help=f"EtherNet/IP TCP/UDP port (default: {EIP_DEFAULT_PORT})")
+    p.add_argument("--eip-mode", choices=["tag", "cip"], default="tag", help="EtherNet/IP poll mode: tag or cip (default: tag)")
+    p.add_argument("--eip-targets", default="Temp_C, Pressure_Bar, Speed_RPM, Setpoint", help="Comma-separated Logix tag names or CIP paths (class/inst/attr)")
+    p.add_argument("--eip-slot", type=int, default=None, help="Optional ControlLogix backplane CPU slot")
+    p.add_argument("--eip-tag", default="Setpoint", help="Tag name for --eip-write")
+    p.add_argument("--eip-value", default="50.0", help="Value for --eip-write")
+    p.add_argument("--eip-dtype", choices=list(CIP_TYPE_CODES.keys()), default="REAL", help="CIP data type for --eip-write (default: REAL)")
+    p.add_argument("--eip-name", default="GBScanner-EIP-Sim", help="EtherNet/IP Simulator Product Name")
+    p.add_argument("--eip-pattern", choices=list(EIP_SIM_PATTERNS), default="sine", help="EtherNet/IP Simulator waveform pattern")
+    p.add_argument("--eip-count", type=int, default=5, help="Poll cycles for --eip-poll (0 = continuous, default: 5)")
+    p.add_argument("--eip-interval", type=float, default=1.0, help="Seconds between --eip-poll cycles")
     p.add_argument("--rest", metavar="URL", help="Send HTTP/HTTPS REST API query to URL")
     p.add_argument("--rest-method", choices=list(REST_METHODS), default="GET", help="HTTP method for --rest (default: GET)")
     p.add_argument("--rest-header", action="append", metavar="HEADER", help="Custom header 'Key: Value' (repeatable or ';'-separated)")
@@ -310,6 +378,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ws-count", type=int, default=0, help="Number of RX frames to receive before exiting --ws-client (0 = continuous)")
     p.add_argument("--trend-csv", metavar="FILE", help="Open and plot a recorded/exported CSV file in Trend Viewer")
     p.add_argument("--trend-style", choices=list(TREND_STYLES), default="line", help="Chart style for --trend-csv (default: line)")
+    p.add_argument(
+        "--web",
+        nargs="?",
+        const="127.0.0.1",
+        metavar="BIND_IP",
+        help="Launch the Web UI server in browser (default: 127.0.0.1; use 0.0.0.0 for LAN access)",
+    )
+    p.add_argument("--web-port", type=int, default=8888, help="Web UI HTTP port (default: 8888)")
+    p.add_argument("--web-open", action="store_true", help="Automatically open the Web UI URL in the default browser")
+    p.add_argument("--lang", choices=["en", "vi"], default="en", help="UI language for TUI and Web UI: en or vi (default: en)")
     p.add_argument("--mb-port", type=int, default=502, help="Modbus TCP port (default: 502)")
     p.add_argument("--mb-unit", type=int, default=1, help="Modbus Unit/Slave ID (default: 1)")
     p.add_argument(
@@ -1045,7 +1123,7 @@ def run_mqtt_scan_cli(args: argparse.Namespace) -> int:
     def _on_found(b: MqttBrokerEntry) -> None:
         rtt_s = f"{b.rtt_ms:.2f}ms" if b.rtt_ms is not None else "-"
         info = b.sys_broker_version or b.note or "-"
-        print(f"  [ONLINE] {b.target:<26} {b.auth_status.upper():<14} RTT={rtt_s:>8} | {info}")
+        print(f"  [ONLINE] {b.target:<26} v{b.protocol_version:<5} {b.auth_status.upper():<14} RTT={rtt_s:>8} | {info}")
 
     try:
         res = scan_mqtt_brokers(
@@ -1058,6 +1136,7 @@ def run_mqtt_scan_cli(args: argparse.Namespace) -> int:
             timeout=max(args.timeout, 0.2),
             workers=min(args.workers, 64),
             max_hosts=args.max_hosts,
+            version=args.mqtt_version,
             on_found=_on_found,
             cancel_event=cancel_ev,
         )
@@ -1111,6 +1190,7 @@ def run_mqtt_sub_cli(args: argparse.Namespace) -> int:
             tls_verify=args.mqtt_tls_verify,
             timeout=max(args.timeout, 2.0),
             on_message=_on_msg,
+            version=args.mqtt_version,
         )
         client.connect()
         client.subscribe(topics, qos=args.mqtt_qos)
@@ -1161,6 +1241,10 @@ def run_mqtt_pub_cli(args: argparse.Namespace) -> int:
             use_tls=args.mqtt_tls,
             tls_verify=args.mqtt_tls_verify,
             timeout=max(args.timeout, 2.0),
+            version=args.mqtt_version,
+            content_type=args.mqtt_content_type,
+            message_expiry=args.mqtt_msg_expiry,
+            user_properties=parse_mqtt_user_props(args.mqtt_user_prop),
         )
         client.connect()
         pub = MqttAutoPublisher(
@@ -1550,6 +1634,208 @@ def run_ws_client_cli(args: argparse.Namespace) -> int:
     return 0
 
 
+def run_bacnet_scan_cli(args: argparse.Namespace) -> int:
+    print(f"\n=== {__app_name__} v{__version__} | BACnet/IP Discovery ({args.bacnet_scan}:{args.bacnet_port}) ===")
+    res = discover_bacnet_devices(
+        target=args.bacnet_scan,
+        port=args.bacnet_port,
+        timeout_sec=max(args.timeout, 1.0),
+        low_limit=args.bacnet_low,
+        high_limit=args.bacnet_high,
+        enrich=True,
+    )
+    if not res.devices:
+        print("No BACnet/IP devices replied.")
+    else:
+        print(f"{'DEV ID':<8} {'IP:PORT':<22} {'NAME':<22} {'VENDOR':<26} {'MODEL':<18} {'RTT'}")
+        print("-" * 106)
+        for d in res.devices:
+            print(f"{d.device_id:<8} {d.target:<22} {(d.object_name or '-')[:21]:<22} {d.vendor_name[:25]:<26} {(d.model_name or '-')[:17]:<18} {d.rtt_ms or '-'}ms")
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as fh:
+            fh.write(export_bacnet_scan_json(res))
+        print(f"Saved JSON -> {args.json}")
+    if args.csv:
+        with open(args.csv, "w", encoding="utf-8") as fh:
+            fh.write(export_bacnet_scan_csv(res))
+        print(f"Saved CSV -> {args.csv}")
+    if args.md:
+        with open(args.md, "w", encoding="utf-8") as fh:
+            fh.write(export_bacnet_scan_markdown(res))
+        print(f"Saved Markdown -> {args.md}")
+    return 0
+
+
+def run_bacnet_poll_cli(args: argparse.Namespace) -> int:
+    print(f"\n=== {__app_name__} v{__version__} | BACnet/IP Poller ({args.bacnet_poll}:{args.bacnet_port}) ===")
+    print(f"  Points: {args.bacnet_points} | Cycles: {args.bacnet_count or 'continuous'} | Interval: {args.bacnet_interval}s\n")
+
+    def _on_s(s: Any) -> None:
+        vals = ", ".join(f"{k}={v}" for k, v in s.values.items()) if s.values else (s.error or "-")
+        print(f"  [#{s.seq:<4} {s.timestamp}] {'OK ' if s.ok else 'ERR'} ({s.rtt_ms or 0:.1f}ms) {vals}")
+
+    try:
+        res = poll_bacnet_points(
+            ip=args.bacnet_poll,
+            points_spec=args.bacnet_points,
+            port=args.bacnet_port,
+            interval_sec=args.bacnet_interval,
+            count=args.bacnet_count,
+            timeout_sec=max(args.timeout, 1.0),
+            on_sample=_on_s,
+        )
+    except KeyboardInterrupt:
+        return 0
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as fh:
+            fh.write(export_bacnet_poll_json(res))
+    if args.csv:
+        with open(args.csv, "w", encoding="utf-8") as fh:
+            fh.write(export_bacnet_poll_csv(res))
+    if args.md:
+        with open(args.md, "w", encoding="utf-8") as fh:
+            fh.write(export_bacnet_poll_markdown(res))
+    return 0
+
+
+def run_bacnet_write_cli(args: argparse.Namespace) -> int:
+    try:
+        ot, inst = bacnet_parse_object_ref(args.bacnet_point)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    ok, err, rtt = bacnet_write_property(
+        args.bacnet_write, ot, inst, args.bacnet_value, priority=args.bacnet_priority, port=args.bacnet_port, timeout_sec=max(args.timeout, 1.0)
+    )
+    if ok:
+        print(f"BACnet WriteProperty OK: {args.bacnet_point}={args.bacnet_value} (prio={args.bacnet_priority or 'default'}, {rtt:.1f}ms)")
+        return 0
+    print(f"BACnet WriteProperty FAILED: {err}", file=sys.stderr)
+    return 1
+
+
+def run_bacnet_sim_cli(args: argparse.Namespace) -> int:
+    sim = BacnetSimDevice(
+        bind_host=args.bacnet_sim,
+        port=args.bacnet_port,
+        device_id=args.bacnet_id,
+        device_name=args.bacnet_name,
+        pattern=args.bacnet_pattern,
+    )
+    sim.start()
+    print(f"\n=== {__app_name__} v{__version__} | BACnet/IP Simulator ===")
+    print(f"  Listening : UDP {sim.bind_host}:{sim.bound_port} | Device ID: {sim.device_id} ({sim.device_name}) | Pattern: {sim.pattern}")
+    print("  Press Ctrl+C to stop...")
+    try:
+        while sim.is_running:
+            time.sleep(0.25)
+    except KeyboardInterrupt:
+        print("\nStopping BACnet/IP Simulator...")
+    finally:
+        sim.stop()
+    return 0
+
+
+def run_eip_scan_cli(args: argparse.Namespace) -> int:
+    print(f"\n=== {__app_name__} v{__version__} | EtherNet/IP ListIdentity ({args.eip_scan}:{args.eip_port}) ===")
+    res = discover_eip_devices(target=args.eip_scan, port=args.eip_port, timeout_sec=max(args.timeout, 1.0))
+    if not res.devices:
+        print("No EtherNet/IP devices replied.")
+    else:
+        print(f"{'IP:PORT':<22} {'PRODUCT':<22} {'VENDOR':<28} {'REV':<6} {'SERIAL':<12} {'RTT'}")
+        print("-" * 100)
+        for d in res.devices:
+            print(f"{d.target:<22} {(d.product_name or '-')[:21]:<22} {d.vendor_name[:27]:<28} {d.revision:<6} {d.serial_hex:<12} {d.rtt_ms or '-'}ms")
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as fh:
+            fh.write(export_eip_scan_json(res))
+        print(f"Saved JSON -> {args.json}")
+    if args.csv:
+        with open(args.csv, "w", encoding="utf-8") as fh:
+            fh.write(export_eip_scan_csv(res))
+        print(f"Saved CSV -> {args.csv}")
+    if args.md:
+        with open(args.md, "w", encoding="utf-8") as fh:
+            fh.write(export_eip_scan_markdown(res))
+        print(f"Saved Markdown -> {args.md}")
+    return 0
+
+
+def run_eip_poll_cli(args: argparse.Namespace) -> int:
+    print(f"\n=== {__app_name__} v{__version__} | EtherNet/IP Poller ({args.eip_poll}:{args.eip_port} mode={args.eip_mode}) ===")
+    print(f"  Targets: {args.eip_targets} | Cycles: {args.eip_count or 'continuous'} | Interval: {args.eip_interval}s\n")
+
+    def _on_s(s: Any) -> None:
+        vals = ", ".join(f"{k}={v}" for k, v in s.values.items()) if s.values else (s.error or "-")
+        print(f"  [#{s.seq:<4} {s.timestamp}] {'OK ' if s.ok else 'ERR'} ({s.rtt_ms or 0:.1f}ms) {vals}")
+
+    try:
+        res = poll_eip_targets(
+            ip=args.eip_poll,
+            target_spec=args.eip_targets,
+            mode=args.eip_mode,
+            port=args.eip_port,
+            interval_sec=args.eip_interval,
+            count=args.eip_count,
+            timeout_sec=max(args.timeout, 1.5),
+            slot=args.eip_slot,
+            on_sample=_on_s,
+        )
+    except KeyboardInterrupt:
+        return 0
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as fh:
+            fh.write(export_eip_poll_json(res))
+    if args.csv:
+        with open(args.csv, "w", encoding="utf-8") as fh:
+            fh.write(export_eip_poll_csv(res))
+    if args.md:
+        with open(args.md, "w", encoding="utf-8") as fh:
+            fh.write(export_eip_poll_markdown(res))
+    return 0
+
+
+def run_eip_write_cli(args: argparse.Namespace) -> int:
+    try:
+        with EipClient(args.eip_write, port=args.eip_port, timeout_sec=max(args.timeout, 1.5), slot=args.eip_slot) as cli:
+            ok, err = cli.write_tag(args.eip_tag, args.eip_value, args.eip_dtype)
+    except Exception as exc:
+        print(f"EtherNet/IP WriteTag FAILED: {exc}", file=sys.stderr)
+        return 1
+    if ok:
+        print(f"EtherNet/IP WriteTag OK: {args.eip_tag}={args.eip_value} ({args.eip_dtype})")
+        return 0
+    print(f"EtherNet/IP WriteTag FAILED: {err}", file=sys.stderr)
+    return 1
+
+
+def run_eip_sim_cli(args: argparse.Namespace) -> int:
+    sim = EipSimDevice(
+        bind_host=args.eip_sim,
+        port=args.eip_port,
+        product_name=args.eip_name,
+        pattern=args.eip_pattern,
+    )
+    sim.start()
+    print(f"\n=== {__app_name__} v{__version__} | EtherNet/IP PLC Simulator ===")
+    print(f"  Listening : TCP+UDP {sim.bind_host}:{sim.bound_port} | Product: {sim.product_name} | Pattern: {sim.pattern}")
+    print("  Press Ctrl+C to stop...")
+    try:
+        while sim.is_running:
+            time.sleep(0.25)
+    except KeyboardInterrupt:
+        print("\nStopping EtherNet/IP Simulator...")
+    finally:
+        sim.stop()
+    return 0
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -1636,6 +1922,71 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.ws_client:
         return run_ws_client_cli(args)
 
+    if args.bacnet_scan is not None:
+        return run_bacnet_scan_cli(args)
+
+    if args.bacnet_poll:
+        return run_bacnet_poll_cli(args)
+
+    if args.bacnet_write:
+        return run_bacnet_write_cli(args)
+
+    if args.bacnet_sim is not None:
+        return run_bacnet_sim_cli(args)
+
+    if args.eip_scan is not None:
+        return run_eip_scan_cli(args)
+
+    if args.eip_poll:
+        return run_eip_poll_cli(args)
+
+    if args.eip_write:
+        return run_eip_write_cli(args)
+
+    if args.eip_sim is not None:
+        return run_eip_sim_cli(args)
+
+    if args.web is not None:
+        try:
+            web_srv = GBScannerWebServer(
+                bind_ip=args.web,
+                port=args.web_port,
+                lang=args.lang,
+            )
+            web_srv.start()
+        except (ValueError, OSError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+
+        host, bound_port = web_srv.bound_address
+        local_url = f"http://{'127.0.0.1' if host == '0.0.0.0' else host}:{bound_port}"
+        print()
+        print(f"=== {__app_name__} v{__version__} | Web UI Server ({args.lang.upper()}) ===")
+        print(f"  Local URL : {local_url}")
+        if host == "0.0.0.0":
+            lan_ips = [i.ip for i in detect_local_interfaces() if not i.is_loopback]
+            if lan_ips:
+                print(f"  LAN URLs  : {', '.join(f'http://{ip}:{bound_port}' for ip in lan_ips[:4])}")
+        print("  Press Ctrl+C to stop...")
+        print()
+
+        if args.web_open:
+            try:
+                import webbrowser
+
+                webbrowser.open(local_url)
+            except Exception:
+                pass
+
+        try:
+            while web_srv.is_running:
+                time.sleep(0.25)
+        except KeyboardInterrupt:
+            print("\nStopping GBScanner Web UI Server...")
+        finally:
+            web_srv.stop()
+        return 0
+
     if args.trend_csv:
         try:
             session = load_trend_from_csv(args.trend_csv)
@@ -1674,6 +2025,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             workers=args.workers,
             do_snmp=args.snmp,
             initial_trend_csv=args.trend_csv,
+            lang=args.lang,
         )
         if tui.trend_session is not None:
             tui.trend_session.style = args.trend_style
@@ -1723,6 +2075,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         timeout=args.timeout,
         workers=args.workers,
         do_snmp=args.snmp,
+        lang=args.lang,
     )
     tui.run()
     return 0
