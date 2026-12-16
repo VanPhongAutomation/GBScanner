@@ -2359,14 +2359,33 @@ class TestWebUiAndBilingual(unittest.TestCase):
                 self.assertGreaterEqual(len(rc_st["records"]), 1)
                 self.assertEqual(rc_st["records"][0]["status_code"], 200)
 
-                # 4. Start Modbus Sim + Record Trend CSV + List & Reload CSV via Web API
+                # 4. Start Modbus Sim + Scan Modbus Slaves + Record Trend CSV + List & Reload CSV via Web API
                 r_sim = send_rest_request(
                     f"{base}/api/modbus/sim/start",
                     method="POST",
                     body='{"protocol":"tcp","bind_ip":"127.0.0.1","port":0,"pattern":"sine","tick":0.1}',
                     timeout=3.0,
                 )
-                self.assertTrue(json.loads(r_sim.resp_body)["running"])
+                sim_info = json.loads(r_sim.resp_body)
+                self.assertTrue(sim_info["running"])
+                sim_port = sim_info["bound_address"][1]
+
+                r_mbs = send_rest_request(
+                    f"{base}/api/modbus/scan/start",
+                    method="POST",
+                    body=json.dumps({"protocol": "tcp", "target": "127.0.0.1", "port": sim_port, "unit_spec": "1-3", "timeout": 0.4}),
+                    timeout=3.0,
+                )
+                self.assertEqual(r_mbs.status_code, 200)
+                mbs_st = {}
+                for _ in range(30):
+                    mbs_st = json.loads(send_rest_request(f"{base}/api/modbus/scan/status", method="GET", timeout=3.0).resp_body)
+                    if not mbs_st.get("scanning") and mbs_st.get("result"):
+                        break
+                    time.sleep(0.08)
+                self.assertEqual(mbs_st.get("error", ""), "")
+                self.assertGreaterEqual(mbs_st["result"]["online_count"], 1)
+                self.assertEqual(mbs_st["result"]["slaves"][0]["unit_id"], 1)
                 send_rest_request(f"{base}/api/trend/source", method="POST", body='{"source":"modbus_sim"}', timeout=3.0)
                 r_rec = send_rest_request(f"{base}/api/trend/record/start", method="POST", body="{}", timeout=3.0)
                 rec_fname = json.loads(r_rec.resp_body)["filename"]

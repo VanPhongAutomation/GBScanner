@@ -725,7 +725,16 @@ class GBScannerWebState:
         cancel_ev = threading.Event()
         self.mb_scan_cancel = cancel_ev
         with self._lock:
-            self.mb_scan_result = ModbusSlaveScanResult(protocol="modbus_tcp" if proto == "tcp" else "modbus_rtu", target_spec=str(payload.get("target") or payload.get("com_port") or ""), unit_spec=unit_spec)
+            self.mb_scan_result = ModbusSlaveScanResult(
+                protocol="modbus_tcp" if proto == "tcp" else "modbus_rtu",
+                target_spec=str(payload.get("target") or payload.get("com_port") or ""),
+                unit_spec=unit_spec,
+                function_code=fc,
+                address=addr,
+                quantity=max(1, int(payload.get("quantity", 1))),
+                timeout_sec=timeout,
+                port=int(payload.get("port", 502)) if proto == "tcp" else None,
+            )
             self.mb_scan_progress = ModbusSlaveScanProgress(phase="scanning")
             self.mb_scan_error = ""
             self.mb_scanning = True
